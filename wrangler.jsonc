@@ -2,6 +2,27 @@
   "name": "progressreport",
   "main": "cloudflare/worker.js",
   "compatibility_date": "2026-11-05",
+  // Wrangler runs this before deploying the container image. Workers Builds
+  // ignores this as a CI build command, but its deploy command triggers it.
+  "build": {
+    "command": "npm run prepare:container"
+  },
+  // Replace database_id with the ID printed by `npx wrangler d1 create progressreport`.
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "progressreport",
+      "database_id": "REPLACE_WITH_D1_DATABASE_ID",
+      "migrations_dir": "migrations"
+    }
+  ],
+  // Create this bucket with `npx wrangler r2 bucket create progressreport-uploads`.
+  "r2_buckets": [
+    {
+      "binding": "UPLOADS",
+      "bucket_name": "progressreport-uploads"
+    }
+  ],
   "containers": [
     {
       "class_name": "ReportContainer",

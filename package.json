@@ -1,10 +1,13 @@
 {
   "name": "online-report-card-backend",
   "version": "1.0.0",
-  "description": "API for the Online Report Card application.",
+  "description": "API for the Online Report Card application, backed by Cloudflare D1.",
   "main": "server.js",
   "scripts": {
     "start": "node server.js",
+    "test": "node --test tests/*.test.cjs",
+    "db:migrate:local": "wrangler d1 migrations apply progressreport --local",
+    "db:migrate:remote": "wrangler d1 migrations apply progressreport --remote",
     "prepare:container": "node scripts/prepare-container.cjs"
   },
   "dependencies": {
@@ -12,9 +15,6 @@
     "dotenv": "^16.4.5",
     "express": "^4.19.2",
     "firebase-admin": "^12.0.0",
-    "mongoose": "^8.4.1",
-    "multer": "^1.4.2",
-    "multer-gridfs-storage": "^5.0.2",
     "node-cron": "^3.0.3",
     "nodemailer": "^6.9.13"
   },
