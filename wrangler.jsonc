@@ -7,12 +7,12 @@
   "build": {
     "command": "npm run prepare:container"
   },
-  // Replace database_id with the ID printed by `npx wrangler d1 create progressreport`.
+  // D1 database ID from the Cloudflare dashboard or `npx wrangler d1 create`.
   "d1_databases": [
     {
       "binding": "DB",
       "database_name": "progressreport",
-      "database_id": "REPLACE_WITH_D1_DATABASE_ID",
+      "database_id": "253e048b-f618-4a6b-9ab1-09e5d70898ec",
       "migrations_dir": "migrations"
     }
   ],
