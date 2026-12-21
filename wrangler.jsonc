@@ -31,5 +31,17 @@
   ],
   "triggers": {
     "crons": ["0 0 * * 0"]
-  }
+  },
+  // Preserve the deployed migration history. v2 removes the obsolete
+  // Container Durable Object after its binding and code were removed above.
+  "migrations": [
+    {
+      "tag": "v1",
+      "new_sqlite_classes": ["ReportContainer"]
+    },
+    {
+      "tag": "v2",
+      "deleted_classes": ["ReportContainer"]
+    }
+  ]
 }
