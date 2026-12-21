@@ -8,7 +8,9 @@ function unavailableAuth(error) {
     updateUser: fail,
     revokeRefreshTokens: fail,
     deleteUser: fail,
-    generatePasswordResetLink: fail
+    generatePasswordResetLink: fail,
+    createUser: fail,
+    generateEmailVerificationLink: fail
   };
 }
 
@@ -68,7 +70,9 @@ function createFirebaseAdminAuth(env, serviceAccount) {
     updateUser: (uid, properties) => invoke('updateUser', uid, properties),
     revokeRefreshTokens: uid => invoke('revokeRefreshTokens', uid),
     deleteUser: uid => invoke('deleteUser', uid),
-    generatePasswordResetLink: email => invoke('generatePasswordResetLink', email)
+    generatePasswordResetLink: email => invoke('generatePasswordResetLink', email),
+    createUser: properties => invoke('createUser', properties),
+    generateEmailVerificationLink: email => invoke('generateEmailVerificationLink', email)
   };
 }
 

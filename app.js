@@ -11,8 +11,23 @@ function createApp({ env, database, auth, mailer, publicDirectory = null }) {
 
   const { students, settings, logs, createBackup, restoreBackup } = database;
   const SUPER_ADMINS = env.SUPER_ADMIN_EMAILS
-    ? env.SUPER_ADMIN_EMAILS.split(',').map(email => email.trim()).filter(Boolean)
+    ? env.SUPER_ADMIN_EMAILS.split(',').map(email => email.trim().toLowerCase()).filter(Boolean)
     : [];
+  const isSuperAdmin = user => Boolean(
+    user?.email && SUPER_ADMINS.includes(user.email.trim().toLowerCase())
+  );
+  const comparable = value => {
+    if (Array.isArray(value)) return value.map(comparable);
+    if (value && typeof value === 'object') {
+      return Object.keys(value).sort().reduce((result, key) => {
+        result[key] = comparable(value[key]);
+        return result;
+      }, {});
+    }
+    return value;
+  };
+  const gradesEqual = (left, right) =>
+    JSON.stringify(comparable(left || [])) === JSON.stringify(comparable(right || []));
 
   const app = express();
   app.use(cors());
@@ -67,7 +82,9 @@ const verifyToken = async (req, res, next) => {
 // API endpoint to GET all students belonging to the authenticated sponsor.
 app.get('/api/students', verifyToken, async (req, res) => {
   try {
-    const result = await students.listBySponsor(req.user.uid);
+    const result = isSuperAdmin(req.user)
+      ? await students.listAll()
+      : await students.listBySponsor(req.user.uid);
     res.json(result);
   } catch (error) {
     console.error('Fetch students error:', error);
@@ -78,22 +95,29 @@ app.get('/api/students', verifyToken, async (req, res) => {
 // API endpoint to GET a single student's data.
 app.get('/api/students/:id', async (req, res) => {
   try {
-    let isAdmin = false;
+    let authenticatedUser = null;
     const authHeader = req.headers.authorization;
     if (authHeader && authHeader.startsWith('Bearer ')) {
       try {
         const idToken = authHeader.split('Bearer ')[1];
-        await auth.verifyIdToken(idToken);
-        isAdmin = true;
+        authenticatedUser = await auth.verifyIdToken(idToken);
       } catch (e) {
         // An invalid token is treated as a student request, as before.
       }
     }
 
+    if (authenticatedUser && !authenticatedUser.email_verified) {
+      return res.status(403).json({ error: 'Unauthorized: Your email must be verified to access this platform.' });
+    }
+
     let student = await students.get(req.params.id);
     if (!student) return res.status(404).json({ error: 'Student not found' });
 
-    if (!isAdmin) {
+    if (authenticatedUser && !isSuperAdmin(authenticatedUser) && student.sponsorId !== authenticatedUser.uid) {
+      return res.status(404).json({ error: 'Student not found' });
+    }
+
+    if (!authenticatedUser) {
       if (student.loginCount >= 10) {
         return res.status(403).json({ error: 'Maximum view limit (10) reached for this period. Please contact administration.' });
       }
@@ -119,7 +143,23 @@ app.get('/api/students/:id', async (req, res) => {
 app.post('/api/students', verifyToken, async (req, res) => {
   try {
     const { id, name, className, rollNumber, schoolName, academicYear, principalComment, isArchived, grades } = req.body;
-    const sponsorId = req.user.uid;
+    const superAdmin = isSuperAdmin(req.user);
+    let sponsorId = req.user.uid;
+
+    if (!superAdmin && req.body.sponsorId !== undefined && req.body.sponsorId !== sponsorId) {
+      return res.status(403).json({ success: false, message: 'Instructors cannot assign students to another instructor.' });
+    }
+    if (superAdmin && req.body.sponsorId !== undefined) {
+      sponsorId = req.body.sponsorId;
+      if (typeof sponsorId !== 'string' || !sponsorId.trim()) {
+        return res.status(400).json({ success: false, message: 'A valid instructor sponsor is required.' });
+      }
+      try {
+        await auth.getUser(sponsorId);
+      } catch (error) {
+        return res.status(400).json({ success: false, message: 'The selected instructor does not exist.' });
+      }
+    }
 
     const existingStudent = await students.get(id);
     if (existingStudent) {
@@ -131,7 +171,7 @@ app.post('/api/students', verifyToken, async (req, res) => {
     });
 
     await logs.create({
-      instructorId: sponsorId,
+      instructorId: req.user.uid,
       instructorEmail: req.user.email || 'Unknown',
       instructorName: req.user.name || 'Unknown',
       action: 'ADD_STUDENT',
@@ -151,14 +191,46 @@ app.post('/api/students', verifyToken, async (req, res) => {
 // API endpoint to UPDATE an existing student's data.
 app.put('/api/students/:id', verifyToken, async (req, res) => {
   try {
+    const superAdmin = isSuperAdmin(req.user);
+    const existingStudent = await students.get(req.params.id);
+    if (!existingStudent) {
+      return res.status(404).json({ success: false, message: 'Student not found' });
+    }
+    if (!superAdmin && existingStudent.sponsorId !== req.user.uid) {
+      return res.status(404).json({ success: false, message: 'Student not found' });
+    }
+
+    const requestedSponsorId = req.body.sponsorId;
+    if (!superAdmin && requestedSponsorId !== undefined && requestedSponsorId !== existingStudent.sponsorId) {
+      return res.status(403).json({ success: false, message: 'Instructors cannot transfer students.' });
+    }
+
+    const gradesChanged = req.body.grades !== undefined &&
+      !gradesEqual(req.body.grades, existingStudent.grades);
+    if (!superAdmin && existingStudent.grades?.length && gradesChanged) {
+      return res.status(403).json({ success: false, message: 'Instructors cannot change grades after initial entry.' });
+    }
+
     const { name, className, rollNumber, schoolName, academicYear, principalComment, isArchived, grades } = req.body;
-    const isSuperAdmin = req.user.email && SUPER_ADMINS.includes(req.user.email);
     const updateData = { name, className, rollNumber, schoolName, academicYear, principalComment, isArchived, grades };
     Object.keys(updateData).forEach(key => updateData[key] === undefined && delete updateData[key]);
 
+    if (superAdmin && requestedSponsorId !== undefined) {
+      if (typeof requestedSponsorId !== 'string' || !requestedSponsorId.trim()) {
+        return res.status(400).json({ success: false, message: 'A valid instructor sponsor is required.' });
+      }
+      try {
+        await auth.getUser(requestedSponsorId);
+      } catch (error) {
+        return res.status(400).json({ success: false, message: 'The selected instructor does not exist.' });
+      }
+      updateData.sponsorId = requestedSponsorId;
+    }
+
     const updatedStudent = await students.update(req.params.id, updateData, {
-      sponsorId: isSuperAdmin ? null : req.user.uid,
-      resetLoginCount: true
+      sponsorId: superAdmin ? null : req.user.uid,
+      resetLoginCount: true,
+      allowTransfer: superAdmin
     });
     if (!updatedStudent) {
       return res.status(404).json({ success: false, message: 'Student not found' });
@@ -173,6 +245,25 @@ app.put('/api/students/:id', verifyToken, async (req, res) => {
         details: `Archived student: ${updatedStudent.name} (ID: ${updatedStudent._id})`
       });
     }
+    if (superAdmin && updateData.sponsorId !== undefined &&
+        updateData.sponsorId !== existingStudent.sponsorId) {
+      await logs.create({
+        instructorId: req.user.uid,
+        instructorEmail: req.user.email || 'Unknown',
+        instructorName: req.user.name || 'Unknown',
+        action: 'TRANSFER_STUDENT',
+        details: `Transferred student: ${updatedStudent.name} (ID: ${updatedStudent._id}) from ${existingStudent.sponsorId || 'System'} to ${updateData.sponsorId}`
+      });
+    }
+    if (superAdmin && gradesChanged) {
+      await logs.create({
+        instructorId: req.user.uid,
+        instructorEmail: req.user.email || 'Unknown',
+        instructorName: req.user.name || 'Unknown',
+        action: 'UPDATE_GRADES',
+        details: `Updated grades for student: ${updatedStudent.name} (ID: ${updatedStudent._id})`
+      });
+    }
 
     res.json({ success: true, message: 'Student data updated successfully', data: updatedStudent });
   } catch (error) {
@@ -184,8 +275,10 @@ app.put('/api/students/:id', verifyToken, async (req, res) => {
 // API endpoint to DELETE a student.
 app.delete('/api/students/:id', verifyToken, async (req, res) => {
   try {
-    const isSuperAdmin = req.user.email && SUPER_ADMINS.includes(req.user.email);
-    const deletedStudent = await students.remove(req.params.id, isSuperAdmin ? null : req.user.uid);
+    if (!isSuperAdmin(req.user)) {
+      return res.status(403).json({ success: false, message: 'Only superadmin can delete students.' });
+    }
+    const deletedStudent = await students.remove(req.params.id, null);
     if (!deletedStudent) {
       return res.status(404).json({ success: false, message: 'Student not found' });
     }
@@ -278,8 +371,7 @@ app.head('/api/files/:filename', (req, res) => proxyFileRoute(req, res, `/api/fi
 
 // --- Super Admin / Logging Endpoints ---
 app.get('/api/auth/is-superadmin', verifyToken, (req, res) => {
-  const isSuperAdmin = req.user.email && SUPER_ADMINS.includes(req.user.email);
-  res.json({ isSuperAdmin });
+  res.json({ isSuperAdmin: isSuperAdmin(req.user) });
 });
 
 app.post('/api/activity', verifyToken, async (req, res) => {
@@ -328,7 +420,7 @@ app.post('/api/student/activity', async (req, res) => {
 // Endpoint to fetch ALL students (For Super Admin).
 app.get('/api/admin/students', verifyToken, async (req, res) => {
   try {
-    if (!req.user.email || !SUPER_ADMINS.includes(req.user.email)) {
+    if (!isSuperAdmin(req.user)) {
       return res.status(403).json({ error: 'Access Denied: You are not a Super Admin.' });
     }
     const result = await students.listAll();
@@ -342,7 +434,7 @@ app.get('/api/admin/students', verifyToken, async (req, res) => {
 // Endpoint to fetch logs (For Super Admin).
 app.get('/api/logs', verifyToken, async (req, res) => {
   try {
-    if (!req.user.email || !SUPER_ADMINS.includes(req.user.email)) {
+    if (!isSuperAdmin(req.user)) {
       return res.status(403).json({ error: 'Access Denied: You are not a Super Admin.' });
     }
     const { startDate, endDate, search, actionType, userType } = req.query;
@@ -358,7 +450,7 @@ app.get('/api/logs', verifyToken, async (req, res) => {
 // Endpoint to delete old logs (For Super Admin).
 app.delete('/api/logs', verifyToken, async (req, res) => {
   try {
-    if (!req.user.email || !SUPER_ADMINS.includes(req.user.email)) {
+    if (!isSuperAdmin(req.user)) {
       return res.status(403).json({ error: 'Access Denied: You are not a Super Admin.' });
     }
     const { olderThan } = req.query;
@@ -383,10 +475,72 @@ app.delete('/api/logs', verifyToken, async (req, res) => {
   }
 });
 
+// Endpoint to create an instructor account (For Super Admin).
+app.post('/api/instructors', verifyToken, async (req, res) => {
+  if (!isSuperAdmin(req.user)) {
+    return res.status(403).json({ error: 'Access Denied: You are not a Super Admin.' });
+  }
+
+  const { email, password, name, schoolName, academicYear } = req.body;
+  const normalizedEmail = typeof email === 'string' ? email.trim().toLowerCase() : '';
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(normalizedEmail)) {
+    return res.status(400).json({ error: 'A valid instructor email is required.' });
+  }
+  if (typeof password !== 'string' || password.length < 6) {
+    return res.status(400).json({ error: 'Password must be at least 6 characters.' });
+  }
+  if (typeof name !== 'string' || !name.trim()) {
+    return res.status(400).json({ error: 'Instructor name is required.' });
+  }
+
+  try {
+    const user = await auth.createUser({
+      email: normalizedEmail,
+      password,
+      displayName: name.trim(),
+      emailVerified: false
+    });
+    const settingsInput = {
+      instructorName: name.trim(),
+      instructorEmail: user.email || normalizedEmail
+    };
+    if (typeof schoolName === 'string') settingsInput.schoolName = schoolName.trim();
+    if (typeof academicYear === 'string') settingsInput.academicYear = academicYear.trim();
+    await settings.upsert(user.uid, settingsInput);
+
+    let verificationLink = null;
+    try {
+      verificationLink = await auth.generateEmailVerificationLink(user.email || normalizedEmail);
+    } catch (error) {
+      console.error('Generate instructor verification link error:', error);
+    }
+
+    await logs.create({
+      instructorId: req.user.uid,
+      instructorEmail: req.user.email || 'Unknown',
+      instructorName: req.user.name || 'Super Admin',
+      action: 'CREATE_INSTRUCTOR',
+      details: `Created instructor: ${user.email || normalizedEmail} (UID: ${user.uid})`
+    });
+
+    res.status(201).json({
+      success: true,
+      user: { uid: user.uid, email: user.email || normalizedEmail },
+      verificationLink
+    });
+  } catch (error) {
+    console.error('Create instructor error:', error);
+    if (error.code === 'auth/email-already-exists' || error.code === 'auth/email-already-in-use') {
+      return res.status(409).json({ error: 'An instructor with this email already exists.' });
+    }
+    res.status(500).json({ error: 'Failed to create instructor: ' + error.message });
+  }
+});
+
 // Endpoint to get unique instructors and last login (For Super Admin).
 app.get('/api/instructors', verifyToken, async (req, res) => {
   try {
-    if (!req.user.email || !SUPER_ADMINS.includes(req.user.email)) {
+    if (!isSuperAdmin(req.user)) {
       return res.status(403).json({ error: 'Access Denied' });
     }
 
@@ -433,7 +587,7 @@ app.get('/api/instructors', verifyToken, async (req, res) => {
 // Endpoint to toggle instructor ban status (For Super Admin).
 app.post('/api/instructors/:uid/status', verifyToken, async (req, res) => {
   try {
-    if (!req.user.email || !SUPER_ADMINS.includes(req.user.email)) {
+    if (!isSuperAdmin(req.user)) {
       return res.status(403).json({ error: 'Access Denied' });
     }
     const { uid } = req.params;
@@ -458,7 +612,7 @@ app.post('/api/instructors/:uid/status', verifyToken, async (req, res) => {
 // Endpoint to permanently DELETE an instructor (For Super Admin).
 app.delete('/api/instructors/:uid', verifyToken, async (req, res) => {
   try {
-    if (!req.user.email || !SUPER_ADMINS.includes(req.user.email)) {
+    if (!isSuperAdmin(req.user)) {
       return res.status(403).json({ error: 'Access Denied' });
     }
     const { uid } = req.params;
@@ -481,7 +635,7 @@ app.delete('/api/instructors/:uid', verifyToken, async (req, res) => {
 // Endpoint to generate password reset link (For Super Admin).
 app.post('/api/instructors/:uid/reset-password', verifyToken, async (req, res) => {
   try {
-    if (!req.user.email || !SUPER_ADMINS.includes(req.user.email)) {
+    if (!isSuperAdmin(req.user)) {
       return res.status(403).json({ error: 'Access Denied' });
     }
     const { uid } = req.params;
@@ -525,7 +679,7 @@ app.post('/api/instructors/:uid/reset-password', verifyToken, async (req, res) =
 // Endpoint to BACKUP database (For Super Admin).
 app.get('/api/backup', verifyToken, async (req, res) => {
   try {
-    if (!req.user.email || !SUPER_ADMINS.includes(req.user.email)) {
+    if (!isSuperAdmin(req.user)) {
       return res.status(403).json({ error: 'Access Denied' });
     }
     const backupData = await createBackup();
@@ -541,7 +695,7 @@ app.get('/api/backup', verifyToken, async (req, res) => {
 // Endpoint to RESTORE database (For Super Admin).
 app.post('/api/restore', verifyToken, async (req, res) => {
   try {
-    if (!req.user.email || !SUPER_ADMINS.includes(req.user.email)) {
+    if (!isSuperAdmin(req.user)) {
       return res.status(403).json({ error: 'Access Denied' });
     }
     const { data } = req.body;

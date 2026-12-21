@@ -30,7 +30,8 @@
     }
   ],
   "triggers": {
-    "crons": ["0 0 * * 0"]
+    // Cloudflare numbers Sunday as 1; SUN avoids numeric-weekday ambiguity.
+    "crons": ["0 0 * * SUN"]
   },
   // Preserve the deployed migration history. v2 removes the obsolete
   // Container Durable Object after its binding and code were removed above.

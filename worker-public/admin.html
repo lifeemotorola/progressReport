@@ -427,6 +427,7 @@
         const itemsPerPage = 10;
         let currentEditId = null;
         let currentUserUid = null;
+        let currentUserIsSuperAdmin = false;
         const API_BASE_URL = window.location.origin;
         // console.log('API_BASE_URL:', API_BASE_URL);
         const API_URL = `${API_BASE_URL}/api/students`;
@@ -450,7 +451,7 @@
                 auth = firebase.auth();
 
                 // Auth State Listener
-                auth.onAuthStateChanged((user) => {
+                auth.onAuthStateChanged(async (user) => {
                     if (user) {
                         // Check for Email Verification
                         if (!user.emailVerified) {
@@ -460,6 +461,21 @@
                             auth.signOut();
                             showSection('admin-login-section');
                             return;
+                        }
+
+                        currentUserIsSuperAdmin = false;
+                        try {
+                            const token = await user.getIdToken();
+                            const roleResponse = await fetch(`${API_BASE_URL}/api/auth/is-superadmin`, {
+                                headers: { 'Authorization': `Bearer ${token}` }
+                            });
+                            if (roleResponse.ok) {
+                                const role = await roleResponse.json();
+                                currentUserIsSuperAdmin = Boolean(role.isSuperAdmin);
+                            }
+                        } catch (error) {
+                            // Fail closed to instructor permissions if the role cannot be loaded.
+                            currentUserIsSuperAdmin = false;
                         }
 
                         // console.log('Firebase Notification: User signed in', user.uid);
@@ -476,6 +492,7 @@
                     } else {
                         // console.log('Firebase Notification: User signed out');
                         currentUserUid = null;
+                        currentUserIsSuperAdmin = false;
                         showSection('admin-login-section');
                     }
                 });
@@ -576,6 +593,13 @@
 
         async function saveStudentApi(studentData, isEdit) {
             const payload = appToApi(studentData);
+            if (isEdit) {
+                // Ownership and archive state are not changed by an ordinary edit.
+                // Superadmin transfers use the dedicated superadmin transfer dialog.
+                delete payload.sponsorId;
+                const existingStudent = students.find(student => student.id === studentData.id);
+                if (existingStudent) payload.isArchived = existingStudent.isArchived;
+            }
             try {
                 if (!auth || !auth.currentUser) throw new Error("Not authenticated");
                 const token = await auth.currentUser.getIdToken();
@@ -1135,6 +1159,10 @@
                 modeInput.value = 'edit';
                 title.textContent = 'Edit Student Results';
                 const student = students.find(s => s.id === studentId);
+                const gradesLocked = student.subjects.length > 0 && !currentUserIsSuperAdmin;
+                form.dataset.gradesLocked = gradesLocked ? 'true' : 'false';
+                const addSubjectButton = document.querySelector('#admin-edit-section button[onclick="addSubjectRow()"]');
+                if (addSubjectButton) addSubjectButton.disabled = gradesLocked;
 
                 document.getElementById('edit-name').value = student.name;
                 document.getElementById('edit-id').value = student.id;
@@ -1152,12 +1180,15 @@
                 document.getElementById('edit-id').classList.add('bg-gray-100');
 
                 student.subjects.forEach(sub => {
-                    addSubjectRow(sub.name, sub);
+                    addSubjectRow(sub.name, sub, gradesLocked);
                 });
             } else {
                 currentEditId = null;
                 modeInput.value = 'add';
                 title.textContent = 'Add New Student';
+                form.dataset.gradesLocked = 'false';
+                const addSubjectButton = document.querySelector('#admin-edit-section button[onclick="addSubjectRow()"]');
+                if (addSubjectButton) addSubjectButton.disabled = false;
                 form.reset();
                 document.getElementById('edit-id').readOnly = true;
                 document.getElementById('edit-id').classList.add('bg-gray-100');
@@ -1178,7 +1209,7 @@
             document.getElementById('admin-edit-section').classList.add('hidden');
         }
 
-        function addSubjectRow(name = '', data = null) {
+        function addSubjectRow(name = '', data = null, readOnly = false) {
             const container = document.getElementById('subjects-container');
             const tr = document.createElement('tr');
 
@@ -1238,6 +1269,14 @@
                     </button>
                 </td>
             `;
+            if (readOnly) {
+                tr.querySelectorAll('input').forEach(input => {
+                    input.readOnly = true;
+                    input.classList.add('bg-gray-100');
+                });
+                const removeButton = tr.querySelector('button');
+                if (removeButton) removeButton.remove();
+            }
             container.appendChild(tr);
         }
 
@@ -1280,7 +1319,7 @@
             const newId = document.getElementById('edit-id').value.trim();
 
             const subjectRows = document.querySelectorAll('#subjects-container > tr');
-            const newSubjects = [];
+            let newSubjects = [];
 
             const getVal = (row, cls) => {
                 const val = row.querySelector('.' + cls).value;
@@ -1302,6 +1341,14 @@
                 const comment = row.querySelector('.subject-comment').value.trim();
                 newSubjects.push({ name, p1, p2, p3, exam1, sem1, p4, p5, p6, exam2, sem2, comment });
             });
+
+            if (mode === 'edit' && editStudentForm.dataset.gradesLocked === 'true') {
+                const originalStudent = students.find(student => student.id === newId);
+                if (originalStudent) {
+                    // Keep the stored grade objects intact, including any legacy fields.
+                    newSubjects = originalStudent.subjects.map(subject => ({ ...subject }));
+                }
+            }
 
             const studentData = {
                 id: newId,

@@ -2,6 +2,8 @@
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
 const { D1Client, createDatabase } = require('../database');
 const { createWorkerMailer } = require('../mailer');
 const { sendWeeklyBackup } = require('../backup');
@@ -68,6 +70,13 @@ test('Worker mailer uses the configured HTTP provider and fails closed without o
 
   const unavailable = createWorkerMailer({});
   await assert.rejects(() => unavailable.sendMail({ to: 'admin@example.com' }), /EMAIL_API_URL/);
+});
+
+test('Worker cron uses Cloudflare-compatible Sunday syntax', () => {
+  const config = fs.readFileSync(path.join(__dirname, '..', 'wrangler.jsonc'), 'utf8');
+  const match = config.match(/"crons"\s*:\s*\[\s*"([^"]+)"\s*\]/);
+  assert.ok(match, 'Worker cron trigger is configured');
+  assert.equal(match[1], '0 0 * * SUN');
 });
 
 test('weekly backup emails an attachment and records the system log', async () => {
