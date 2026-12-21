@@ -1,153 +1,162 @@
 # Progress report portal
 
-The portal uses an Express/Node.js backend, **Cloudflare D1 (SQLite)** for students, settings, and activity logs, **Cloudflare R2** for uploaded files, and Firebase Authentication. The Cloudflare Worker runs the Express app in a **Cloudflare Container** and also handles D1 queries and R2 file routes on one origin.
+The portal uses an Express API running inside a Cloudflare Worker, **Cloudflare D1 (SQLite)** for students, settings, and activity logs, **Cloudflare R2** for uploaded files, and Firebase Authentication. No Cloudflare Container or Workers Paid upgrade is required by this configuration.
 
 > **Do not deploy this portal publicly with real student records yet.** The student lookup still returns a report using only the student ID; the name check happens in the browser, not on the server. Upload and file-download endpoints also lack authentication. These and other authorization and dependency issues need a security review and fixes before production use. `npm audit` may report vulnerabilities. This migration is a starting point, not a security certification.
 
-## What changed
+## Architecture
 
-- MongoDB, Mongoose, and GridFS are no longer used by the application.
-- `migrations/0001_init.sql` creates the D1 tables and indexes.
-- `database.js` contains parameterized D1 repositories. The Express container sends queries to the Worker's authenticated `/__internal/d1/*` endpoints; the Worker executes them with the `DB` D1 binding.
-- `cloudflare/worker.js` handles `/api/upload` and `/api/files/:filename` with the `UPLOADS` R2 binding. Files are limited to 16 MB.
-- Firebase Authentication and the existing frontend API routes remain in place.
+- `cloudflare/worker.js` is the Worker entry point. It handles the protected local D1 proxy endpoints and R2 upload/download routes, routes API requests to Express through the Node HTTP integration, and serves static files through the `ASSETS` binding.
+- `app.js` contains the Express routes and accepts injected environment, database, authentication, and mail adapters. The Worker disables Node static file serving; local Node serves the dedicated `worker-public/` directory instead.
+- `database.js` uses the direct `DB` D1 binding in the Worker. Local Express uses the authenticated `/__internal/d1/*` HTTP proxy when `D1_PROXY_URL` and `D1_PROXY_SECRET` are configured.
+- `firebase-auth.js` lazily initializes Firebase Admin on the first authentication operation. Missing or invalid credentials fail closed instead of preventing the Worker from starting.
+- `mailer.js` uses Nodemailer/Gmail for local Node. Workers require an HTTP email provider through `EMAIL_API_URL`; SMTP is not constructed in the Worker.
+- `backup.js` implements the weekly backup email. The Worker scheduled handler runs it on `0 0 * * 0` (Sunday at 00:00 UTC).
+- `worker-public/` is the only static-assets directory uploaded by Wrangler. It contains the frontend files used by both local Express and the Worker. The older `public/` directory is not used by this Worker configuration and its copies can differ from the root frontend files. When you edit a root frontend file, also update its `worker-public/` copy.
 
-D1 does not automatically import an existing MongoDB database, and the JSON backup endpoint does not include GridFS file contents. Back up the old application before switching, then use the restore instructions below and migrate existing files separately.
+## Create or confirm the Cloudflare resources
 
-## Create the Cloudflare resources
+The existing D1 database is `progressreport`, and the existing R2 bucket is `progressreport-uploads`. The bindings in `wrangler.jsonc` are `DB`, `UPLOADS`, and `ASSETS`.
 
-Install dependencies and authenticate Wrangler:
+Apply the schema to a local database first:
 
-```sh
-npm install --legacy-peer-deps
-npx wrangler login
-```
-
-Create the D1 database. Wrangler will print a `database_id` and may offer to update `wrangler.jsonc`:
-
-```sh
-npx wrangler d1 create progressreport --binding DB --update-config
-```
-
-If it does not update the configuration, replace `REPLACE_WITH_D1_DATABASE_ID` in `wrangler.jsonc` with the printed ID. Keep the binding name `DB` and the migrations directory `migrations`.
-
-Create the R2 bucket used for attachments:
-
-```sh
-npx wrangler r2 bucket create progressreport-uploads
-```
-
-Apply the schema to a local database and then to the remote database:
-
-```sh
+```cmd
 npm run db:migrate:local
+```
+
+Apply it to the remote database only when you are ready:
+
+```cmd
 npm run db:migrate:remote
 ```
 
-You can inspect or populate the remote database with Wrangler, for example:
+You can inspect the remote student count with one command:
 
-```sh
+```cmd
 npx wrangler d1 execute progressreport --remote --command="SELECT count(*) FROM students"
 ```
 
-## Firebase and email
+## Firebase and email configuration
 
-1. Create or recover a Firebase project and register its web app. Enable **Authentication → Sign-in method → Email/Password**.
-2. Copy the web app configuration into the `FIREBASE_API_KEY`, `FIREBASE_AUTH_DOMAIN`, `FIREBASE_PROJECT_ID`, `FIREBASE_STORAGE_BUCKET`, `FIREBASE_MESSAGING_SENDER_ID`, and `FIREBASE_APP_ID` Worker settings. These values are served publicly by `/api/config/firebase`; they are not secrets.
-3. Add the Worker/custom domain to Firebase Authentication's authorized domains.
-4. In Firebase project settings → Service accounts, generate a private key. Its complete JSON is `FIREBASE_SERVICE_ACCOUNT`; keep it secret. Use a dedicated least-privilege service account and rotate any exposed key.
-5. Create verified instructor accounts and set `SUPER_ADMIN_EMAILS` to a comma-separated list of verified administrator emails. There are no default super-admins.
-6. Optional: set `EMAIL_USER` and `EMAIL_PASS` to a Gmail account and app password for password-reset and backup emails. Do not use a regular Gmail password.
-
-## Configure the Worker and container
-
-Set the following values in Cloudflare Worker settings, or with `npx wrangler secret put NAME` / the dashboard. Never put real secrets in source files, `wrangler.jsonc`, or shell history.
+Set these values in Cloudflare Worker settings, or with `npx wrangler secret put NAME` for secrets. Never put real secrets in source files, `wrangler.jsonc`, `.env.example`, or shell history.
 
 | Name | Purpose |
 | --- | --- |
-| `D1_PROXY_URL` | Public URL of this Worker, including its custom domain if used. The container uses it to reach the protected D1 endpoints. |
-| `D1_PROXY_SECRET` | Long random shared secret required by the container's D1 proxy requests. Keep it secret. |
-| `FIREBASE_SERVICE_ACCOUNT` | Complete Firebase service-account JSON (secret). |
-| `SUPER_ADMIN_EMAILS` | Comma-separated verified administrator emails. |
-| `FIREBASE_API_KEY`, `FIREBASE_AUTH_DOMAIN`, `FIREBASE_PROJECT_ID`, `FIREBASE_STORAGE_BUCKET`, `FIREBASE_MESSAGING_SENDER_ID`, `FIREBASE_APP_ID` | Firebase web app configuration. |
-| `EMAIL_USER`, `EMAIL_PASS` | Optional Gmail account and app password. |
+| `FIREBASE_SERVICE_ACCOUNT` | Complete Firebase service-account JSON (secret), used for Admin token/user operations. |
+| `SUPER_ADMIN_EMAILS` | Comma-separated verified administrator emails. At least one recipient is required for scheduled backups. |
+| `FIREBASE_API_KEY`, `FIREBASE_AUTH_DOMAIN`, `FIREBASE_PROJECT_ID`, `FIREBASE_STORAGE_BUCKET`, `FIREBASE_MESSAGING_SENDER_ID`, `FIREBASE_APP_ID` | Firebase web app configuration served publicly by `/api/config/firebase`; these are not secrets. |
+| `EMAIL_API_URL` | HTTP email-provider endpoint required for password-reset and backup email in the Worker. |
+| `EMAIL_API_KEY` | Optional bearer token for that HTTP email provider. |
+| `EMAIL_FROM` | Optional sender address; otherwise `EMAIL_USER` is used as a fallback. |
+| `EMAIL_USER`, `EMAIL_PASS` | Local Node Gmail account and app password. Do not use a regular Gmail password. |
 
-`D1_PROXY_URL` and `D1_PROXY_SECRET` are forwarded to the container by `ReportContainer`. The internal D1 endpoints require the shared secret; do not expose that secret to frontend code. If you use a custom domain, set `D1_PROXY_URL` to that same public Worker origin.
+The HTTP email provider must accept a `POST` with JSON containing `from`, `to`, `subject`, `text`, `html`, and `attachments`. Attachments have `filename` and `content` fields. If `EMAIL_API_URL` is absent, Worker email operations reject with a configuration error; they do not silently fall back to SMTP.
 
-On the first deployment, the Worker URL may not be known yet. Use the planned custom domain, or deploy once, copy the generated `https://<worker>.<account-subdomain>.workers.dev` URL into `D1_PROXY_URL`, and redeploy/restart the container so it receives the value. After changing any container-forwarded setting, restart/redeploy the container.
+For local Node, copy `.env.example` to `.env` and fill in the values privately. For `FIREBASE_SERVICE_ACCOUNT`, use compact JSON in a quoted dotenv value, or put a service-account file named `serviceAccountKey.json` in the repository root for local development only. Both are ignored by Git.
 
-## Deploy to Cloudflare
-
-Cloudflare Containers require an eligible Workers plan and can incur charges; review Cloudflare's current pricing. This configuration has not been deployed to a live Cloudflare account by this repository change.
-
-### Deploy using Cloudflare Workers Builds
-
-Connect the repository to the `progressreport` Worker. In **Settings → Build**, set:
-
-- Build command: leave blank
-- Deploy command: `npx wrangler deploy`
-- Root directory: the repository root.
-- Git branch: the branch containing the D1 migration changes.
-
-`wrangler.jsonc` now contains a Wrangler `build.command` that runs `npm run prepare:container`. Workers Builds does not use that setting as its CI build command, but the deploy command triggers it before building the container image. Leaving the dashboard build command blank avoids running the preparation twice.
-
-Workers Builds only builds commits that have been pushed to the Git branch selected in its settings. Commit and push the migration changes to that branch (or merge them into its production branch) before retrying; uncommitted local changes are not included in the build.
-
-The committed `.npmrc` enables the legacy peer-dependency resolution used to create the lockfile. The preparation step installs production dependencies into the ignored `.container-deps` staging directory on Cloudflare's Linux x64 build host. `.node-version` selects Node 22 to match the Docker image. If `NODE_VERSION` is set in build variables, remove it or set it to `22`.
-
-### Deploy locally instead
-
-On Linux x64 with Node.js 22, a running Docker daemon, and access to your Cloudflare account:
-
-```sh
-npm install --legacy-peer-deps
-npx wrangler login
-npx wrangler deploy
-```
-
-Wrangler runs the container-preparation step automatically. You can also run `npm run prepare:container` manually before a Docker build. A macOS, Windows, or ARM host should use Cloudflare Workers Builds or prepare the build in a matching Linux x64 environment.
-
-After deployment, open the Worker URL, authorize it in Firebase, and test verified instructor login, saving/viewing a test student, file upload/download, backup, and email. The container sleeps after inactivity. **The in-process Sunday email backup is not reliable in a sleeping container**; arrange and test an independent D1/R2 backup solution before storing real data.
-
-## Local development
-
-Copy `.env.example` to `.env` and fill it in privately. For `FIREBASE_SERVICE_ACCOUNT`, use compact JSON in a quoted dotenv value, or put a service-account file named `serviceAccountKey.json` in the repository root for local development only. Both are ignored by Git and excluded from the Docker image.
-
-The Express process needs a reachable D1 proxy. For a local Worker, apply the local migration and start Wrangler, then set the following in `.env` for Express:
+Local Express also uses the protected Worker proxy for D1 and R2 requests:
 
 ```dotenv
 D1_PROXY_URL=http://localhost:8787
 D1_PROXY_SECRET=replace-with-a-long-random-local-secret
 ```
 
-Also put `D1_PROXY_SECRET` (and `D1_PROXY_URL` if the local container needs it) in `.dev.vars` for Wrangler. `.dev.vars` is gitignored; do not commit either file with real values.
+Put the same local secret in `.dev.vars` for Wrangler. `.dev.vars` and `.env` are gitignored; do not commit either file with real values. These proxy settings are not needed for direct D1/R2 access inside the deployed Worker.
 
-Start the Worker and Express server in separate terminals:
+## Firebase, email, and scheduled-job validation limits
 
-```sh
-npm run db:migrate:local
+The local Worker preview verifies startup, Express routing, direct D1 queries, R2 upload/download, and the missing-credential failure paths. A temporary dummy service-account probe also confirmed Firebase Admin initialization and invalid-JWT rejection inside Workers. The scheduled handler was exercised against a local mock HTTP email provider, including its attachment and `SYSTEM_BACKUP` log entry. These checks do **not** prove that a real Firebase ID token, Firebase user-management operation, or real email was accepted by Google or an email provider; real credentials are not present in this workspace.
+
+Before using real data, test a verified instructor login, an invalid token, administrator user operations, password-reset email, and a manual scheduled backup with the configured provider. Firebase Admin is initialized lazily specifically to avoid Workers global-scope initialization failures. If your deployed runtime rejects an Admin SDK operation, configure the equivalent Firebase/Google REST adapter rather than disabling token verification.
+
+The cron trigger is configured in `wrangler.jsonc`. Local `wrangler dev` does not automatically trigger scheduled Workers. With a local preview running, the manual trigger is:
+
+```cmd
+curl http://127.0.0.1:8787/cdn-cgi/local/scheduled
+```
+
+A missing recipient or email-provider configuration is reported as a failed scheduled event. A successful email delivery still requires a real provider and recipient test.
+
+## Validate and deploy
+
+Run these commands one at a time and inspect each result before continuing. From the project directory in Command Prompt:
+
+Install dependencies:
+
+```cmd
+npm install --legacy-peer-deps
+```
+
+Run the unit tests:
+
+```cmd
+npm test
+```
+
+Check the Worker bundle without deploying:
+
+```cmd
+npx wrangler deploy --dry-run
+```
+
+Only after the tests and dry-run pass, and only with your explicit deployment approval:
+
+```cmd
+npx wrangler deploy
+```
+
+`keep_vars` preserves dashboard variables during deployment. Secrets still need to be stored with Wrangler or the dashboard. No Container image is built or rolled out.
+
+## Local development
+
+Start the Worker in one terminal:
+
+```cmd
 npx wrangler dev --local
 ```
 
-```sh
+Start local Express in another terminal:
+
+```cmd
 npm start
 ```
 
-The included container configuration can require Docker for `wrangler dev`; if you only need to test Express locally, point `D1_PROXY_URL` at a reachable deployed Worker instead. Visit `http://localhost:3000`. Never serve the repository root as a static directory: it may contain secrets.
+Visit `http://localhost:3000`. Local Express serves `worker-public/`; do not serve the repository root as a static directory because it may contain secrets. The Worker and Express server can run together for local D1/R2 proxy testing.
 
 ## Migrating old records and files
 
-1. While the old MongoDB application is still running, download a super-admin JSON backup and keep it private. Also export GridFS attachments separately; the JSON backup does not contain file bytes.
-2. Deploy the D1/R2 configuration and apply the remote migration.
-3. As a super admin, use **Restore** with the old JSON backup. The restore route accepts the existing student/settings backup shape and upserts records into D1. It intentionally does not overwrite activity-log history.
-4. Migrate existing GridFS objects to the R2 bucket and verify old `/api/files/:filename` links. New uploads use newly generated R2 keys.
+Existing MongoDB/Mongoose/GridFS data still requires an explicit migration decision. D1 does not automatically import MongoDB, and the JSON backup endpoint does not include GridFS file contents.
+
+1. While the old application is still running, download a super-admin JSON backup and keep it private. Export GridFS attachments separately.
+2. Back up the old database and decide whether to import records, retain the old system, or replace it. Do not switch production traffic until the import is verified.
+3. Apply the D1 migration and use the restore route with the old backup shape. The restore route accepts the existing student/settings data shape and upserts records into D1; it intentionally leaves activity-log history untouched.
+4. Migrate existing GridFS objects to R2 and verify old `/api/files/:filename` links. New uploads use newly generated R2 keys.
 5. Test a backup/restore cycle with test data before importing real records. Keep the old database unchanged until the import has been verified.
 
-## Tests
+## Tests and checks
 
-```sh
+Run each check separately:
+
+```cmd
 npm test
+```
+
+```cmd
+node --check app.js
+```
+
+```cmd
 node --check server.js
+```
+
+```cmd
 node --check database.js
+```
+
+```cmd
 node --check cloudflare/worker.js
+```
+
+```cmd
+npx wrangler deploy --dry-run
 ```

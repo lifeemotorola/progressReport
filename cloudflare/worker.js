@@ -1,20 +1,26 @@
-import { Container, getContainer } from '@cloudflare/containers';
+import { env as workerEnv } from 'cloudflare:workers';
+import { handleAsNodeRequest } from 'cloudflare:node';
+import appModule from '../app.js';
+import databaseModule from '../database.js';
+import authModule from '../firebase-auth.js';
+import mailerModule from '../mailer.js';
+import backupModule from '../backup.js';
+
+const { createApp } = appModule;
+const { createDatabase } = databaseModule;
+const { createFirebaseAdminAuth } = authModule;
+const { createWorkerMailer } = mailerModule;
+const { sendWeeklyBackup } = backupModule;
 
 const D1_QUERY_PATH = '/__internal/d1/query';
 const D1_BATCH_PATH = '/__internal/d1/batch';
 const MAX_UPLOAD_SIZE = 16 * 1024 * 1024;
-
-export class ReportContainer extends Container {
-  defaultPort = 8080;
-  sleepAfter = '10m';
-  enableInternet = true;
-  envVars = Object.fromEntries([
-    'D1_PROXY_URL', 'D1_PROXY_SECRET', 'SUPER_ADMIN_EMAILS',
-    'FIREBASE_SERVICE_ACCOUNT', 'FIREBASE_API_KEY', 'FIREBASE_AUTH_DOMAIN',
-    'FIREBASE_PROJECT_ID', 'FIREBASE_STORAGE_BUCKET', 'FIREBASE_MESSAGING_SENDER_ID',
-    'FIREBASE_APP_ID', 'EMAIL_USER', 'EMAIL_PASS'
-  ].filter(key => typeof this.env[key] === 'string').map(key => [key, this.env[key]]));
-}
+const PUBLIC_FILES = new Set([
+  'index.html', 'admin.html', 'student.html', 'student-list.html',
+  'superadmin.html', 'script.js', 'admin.js', 'style.css', 'logo.png',
+  'apple-touch-icon.png', 'favicon-96x96.png', 'favicon.ico', 'favicon.svg',
+  'site.webmanifest', 'web-app-manifest-192x192.png', 'web-app-manifest-512x512.png'
+]);
 
 function jsonError(message, status = 400) {
   return Response.json({ error: message }, { status });
@@ -184,12 +190,33 @@ async function handleDownload(request, env, encodedFilename) {
   }
 }
 
+async function serveStatic(request, env, pathname) {
+  if (!env.ASSETS) return jsonError('Static assets are not configured.', 503);
+  if (request.method !== 'GET' && request.method !== 'HEAD') {
+    return jsonError('Method not allowed.', 405);
+  }
+
+  let file = pathname === '/' ? 'index.html' : pathname.replace(/^\/+/, '');
+  if (pathname === '/admin') file = 'admin.html';
+  if (pathname === '/superadmin') file = 'superadmin.html';
+  if (!PUBLIC_FILES.has(file)) file = 'index.html';
+
+  const assetUrl = new URL(request.url);
+  assetUrl.pathname = `/${file}`;
+  return env.ASSETS.fetch(new Request(assetUrl.toString(), request));
+}
+
+const database = createDatabase(workerEnv);
+const auth = createFirebaseAdminAuth(workerEnv, workerEnv.FIREBASE_SERVICE_ACCOUNT);
+const mailer = createWorkerMailer(workerEnv);
+const app = createApp({ env: workerEnv, database, auth, mailer, publicDirectory: null });
+app.listen(3000);
+
 export default {
   async fetch(request, env) {
     const url = new URL(request.url);
 
-    // D1 is a Worker binding. The container reaches it through these two
-    // authenticated endpoints; the secret is never sent to the browser.
+    // These endpoints remain available for the local Express D1 proxy.
     if (url.pathname === D1_QUERY_PATH) return handleD1Query(request, env);
     if (url.pathname === D1_BATCH_PATH) return handleD1Batch(request, env);
 
@@ -199,7 +226,21 @@ export default {
     const fileMatch = url.pathname.match(/^\/api\/files\/([^/]+)$/);
     if (fileMatch) return handleDownload(request, env, fileMatch[1]);
 
-    if (!env.REPORT_CONTAINER) return jsonError('Container binding is not configured.', 503);
-    return getContainer(env.REPORT_CONTAINER, 'portal').fetch(request);
+    if (url.pathname !== '/api' && !url.pathname.startsWith('/api/')) {
+      return serveStatic(request, env, url.pathname);
+    }
+    return handleAsNodeRequest(3000, request);
+  },
+
+  async scheduled(controller, env) {
+    try {
+      // Use the event's bindings rather than capturing request-local state.
+      const scheduledDatabase = createDatabase(env);
+      const scheduledMailer = createWorkerMailer(env);
+      await sendWeeklyBackup({ env, database: scheduledDatabase, mailer: scheduledMailer });
+    } catch (error) {
+      console.error('Scheduled backup failed:', error);
+      throw error;
+    }
   }
 };
