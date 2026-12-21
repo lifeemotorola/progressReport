@@ -2,10 +2,17 @@
   "name": "progressreport",
   "main": "cloudflare/worker.js",
   "compatibility_date": "2026-11-05",
-  // Wrangler runs this before deploying the container image. Workers Builds
-  // ignores this as a CI build command, but its deploy command triggers it.
-  "build": {
-    "command": "npm run prepare:container"
+  "compatibility_flags": ["nodejs_compat"],
+  "keep_vars": true,
+  // Serve only the dedicated public directory; never expose source or secrets.
+  "assets": {
+    "directory": "./worker-public",
+    "binding": "ASSETS",
+    "run_worker_first": true,
+    // The Worker maps /admin and /superadmin explicitly. Disable the asset
+    // server's HTML canonical redirects to avoid redirect loops.
+    "html_handling": "none",
+    "not_found_handling": "404-page"
   },
   // D1 database ID from the Cloudflare dashboard or `npx wrangler d1 create`.
   "d1_databases": [
@@ -16,34 +23,25 @@
       "migrations_dir": "migrations"
     }
   ],
-  // Create this bucket with `npx wrangler r2 bucket create progressreport-uploads`.
   "r2_buckets": [
     {
       "binding": "UPLOADS",
       "bucket_name": "progressreport-uploads"
     }
   ],
-  "containers": [
-    {
-      "class_name": "ReportContainer",
-      "image": "./Dockerfile",
-      "max_instances": 1
-    }
-  ],
-  "durable_objects": {
-    "bindings": [
-      {
-        "name": "REPORT_CONTAINER",
-        "class_name": "ReportContainer"
-      }
-    ]
+  "triggers": {
+    "crons": ["0 0 * * 0"]
   },
+  // Preserve the deployed migration history. v2 removes the obsolete
+  // Container Durable Object after its binding and code were removed above.
   "migrations": [
     {
       "tag": "v1",
-      "new_sqlite_classes": [
-        "ReportContainer"
-      ]
+      "new_sqlite_classes": ["ReportContainer"]
+    },
+    {
+      "tag": "v2",
+      "deleted_classes": ["ReportContainer"]
     }
   ]
 }

@@ -1,12 +1,13 @@
 'use strict';
 
 /**
- * The Express container cannot use a D1 binding directly. It sends parameterized
- * queries to the protected Worker endpoint in cloudflare/worker.js, which uses
- * env.DB. No SQL string is built from user input in this module.
+ * D1Client uses a direct D1 binding when one is supplied (Cloudflare Workers),
+ * or the authenticated HTTP proxy used by the local Express server. SQL values
+ * are always normalized and bound as parameters.
  */
 class D1Client {
-  constructor(env = process.env, fetchImpl) {
+  constructor(env = process.env, fetchImpl, binding = env.DB || null) {
+    this.binding = binding && typeof binding.prepare === 'function' ? binding : null;
     this.baseUrl = (env.D1_PROXY_URL || '').replace(/\/+$/, '');
     this.secret = env.D1_PROXY_SECRET || '';
     this.fetchImpl = fetchImpl || ((...args) => globalThis.fetch(...args));
@@ -51,6 +52,10 @@ class D1Client {
   }
 
   async all(sql, params = []) {
+    if (this.binding) {
+      const result = await this.binding.prepare(sql).bind(...normalizeParams(params)).all();
+      return Array.isArray(result.results) ? result.results : [];
+    }
     const payload = await this.request('/__internal/d1/query', {
       sql,
       params: normalizeParams(params),
@@ -65,6 +70,13 @@ class D1Client {
   }
 
   async run(sql, params = []) {
+    if (this.binding) {
+      const result = await this.binding.prepare(sql).bind(...normalizeParams(params)).run();
+      return {
+        results: Array.isArray(result.results) ? result.results : [],
+        meta: result.meta || {}
+      };
+    }
     return this.request('/__internal/d1/query', {
       sql,
       params: normalizeParams(params),
@@ -74,6 +86,16 @@ class D1Client {
 
   async batch(statements) {
     if (!Array.isArray(statements) || statements.length === 0) return [];
+    if (this.binding) {
+      const prepared = statements.map(statement =>
+        this.binding.prepare(statement.sql).bind(...normalizeParams(statement.params || []))
+      );
+      const results = await this.binding.batch(prepared);
+      return results.map(result => ({
+        results: Array.isArray(result.results) ? result.results : [],
+        meta: result.meta || {}
+      }));
+    }
     const payload = await this.request('/__internal/d1/batch', {
       statements: statements.map(statement => ({
         sql: statement.sql,
@@ -630,8 +652,21 @@ async function restoreBackup(data, client = db) {
   return { students: data.students.length, settings: (data.settings || []).length };
 }
 
+function createDatabase(env = process.env) {
+  const client = new D1Client(env, undefined, env.DB || null);
+  return {
+    db: client,
+    students: new StudentRepository(client),
+    settings: new SettingsRepository(client),
+    logs: new LogRepository(client),
+    createBackup: () => createBackup(client),
+    restoreBackup: data => restoreBackup(data, client)
+  };
+}
+
 module.exports = {
   D1Client,
+  createDatabase,
   db,
   students,
   settings,

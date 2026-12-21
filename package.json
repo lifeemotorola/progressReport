@@ -7,8 +7,7 @@
     "start": "node server.js",
     "test": "node --test tests/*.test.cjs",
     "db:migrate:local": "wrangler d1 migrations apply progressreport --local",
-    "db:migrate:remote": "wrangler d1 migrations apply progressreport --remote",
-    "prepare:container": "node scripts/prepare-container.cjs"
+    "db:migrate:remote": "wrangler d1 migrations apply progressreport --remote"
   },
   "dependencies": {
     "cors": "^2.8.5",
@@ -22,7 +21,9 @@
     "node": ">=18.0.0"
   },
   "devDependencies": {
-    "@cloudflare/containers": "^0.3.7",
     "wrangler": "^4.157.0"
+  },
+  "overrides": {
+    "iconv-lite": "0.6.3"
   }
 }
