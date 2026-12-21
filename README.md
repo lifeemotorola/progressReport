@@ -11,7 +11,7 @@ The portal uses an Express API running inside a Cloudflare Worker, **Cloudflare 
 - `database.js` uses the direct `DB` D1 binding in the Worker. Local Express uses the authenticated `/__internal/d1/*` HTTP proxy when `D1_PROXY_URL` and `D1_PROXY_SECRET` are configured.
 - `firebase-auth.js` lazily initializes Firebase Admin on the first authentication operation. Missing or invalid credentials fail closed instead of preventing the Worker from starting.
 - `mailer.js` uses Nodemailer/Gmail for local Node. Workers require an HTTP email provider through `EMAIL_API_URL`; SMTP is not constructed in the Worker.
-- `backup.js` implements the weekly backup email. The Worker scheduled handler runs it on `0 0 * * 0` (Sunday at 00:00 UTC).
+- `backup.js` implements the weekly backup email. The Worker scheduled handler runs it on `0 0 * * SUN` (Sunday at 00:00 UTC). Local Node uses `0 0 * * 0`, where weekday `0` also means Sunday.
 - `worker-public/` is the only static-assets directory uploaded by Wrangler. It contains the frontend files used by both local Express and the Worker. The older `public/` directory is not used by this Worker configuration and its copies can differ from the root frontend files. When you edit a root frontend file, also update its `worker-public/` copy.
 
 ## Create or confirm the Cloudflare resources
