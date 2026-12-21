@@ -4,6 +4,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const {
   D1Client,
+  createDatabase,
   cleanStudent,
   studentFromRow,
   normalizeParams
@@ -100,4 +101,47 @@ test('student validation keeps dynamic grade fields and enforces subject limit',
     name: 'Another Student',
     grades: Array.from({ length: 16 }, (_, index) => ({ subject: `Subject ${index}` }))
   }), /at most 15/);
+});
+
+test('superadmin transfer persists the requested sponsor in D1', async () => {
+  const existingRow = {
+    id: 'student-1',
+    name: 'A Student',
+    class_name: 'Class A',
+    roll_number: '7',
+    school_name: 'School',
+    academic_year: '2026-2027',
+    principal_comment: '',
+    is_archived: 0,
+    sponsor_id: 'instructor-1',
+    grades_json: '[]',
+    login_count: 0,
+    created_at: '2026-01-01T00:00:00.000Z',
+    updated_at: '2026-01-01T00:00:00.000Z'
+  };
+  let updateParams;
+  const binding = {
+    prepare(sql) {
+      return {
+        bind(...params) {
+          return {
+            all: async () => ({
+              results: [updateParams ? { ...existingRow, sponsor_id: updateParams[7] } : existingRow]
+            }),
+            run: async () => {
+              updateParams = params;
+              return { meta: { changes: 1 } };
+            }
+          };
+        }
+      };
+    }
+  };
+  const database = createDatabase({ DB: binding });
+  const updated = await database.students.update('student-1', { sponsorId: 'instructor-2' }, {
+    allowTransfer: true,
+    resetLoginCount: false
+  });
+  assert.equal(updateParams[7], 'instructor-2');
+  assert.equal(updated.sponsorId, 'instructor-2');
 });

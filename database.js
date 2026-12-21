@@ -327,13 +327,16 @@ class StudentRepository {
     return this.get(student._id);
   }
 
-  async update(id, input, { sponsorId = null, resetLoginCount = true } = {}) {
+  async update(id, input, { sponsorId = null, resetLoginCount = true, allowTransfer = false } = {}) {
     const existing = await this.getForOwner(id, sponsorId);
     if (!existing) return null;
+    const nextSponsorId = allowTransfer && input.sponsorId !== undefined
+      ? input.sponsorId
+      : existing.sponsorId;
     const student = cleanStudent({
       ...input,
       _id: id,
-      sponsorId: sponsorId || existing.sponsorId,
+      sponsorId: nextSponsorId,
       loginCount: resetLoginCount ? 0 : existing.loginCount
     }, existing);
     const timestamp = now();
