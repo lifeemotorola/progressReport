@@ -12,9 +12,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
     // --- State ---
     let currentStudentData = null;
-    const API_BASE_URL = (window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1')
-        ? 'http://localhost:3000'
-        : window.location.origin;
+    const API_BASE_URL = window.location.origin;
     let inactivityTimer;
     const INACTIVITY_TIMEOUT = 5 * 60 * 1000; // 5 minutes in milliseconds
 
@@ -62,14 +60,20 @@ document.addEventListener('DOMContentLoaded', () => {
         if (submitBtn) submitBtn.disabled = true;
 
         try {
-            const response = await fetch(`${API_BASE_URL}/api/students/${id}`);
+            const response = await fetch(`${API_BASE_URL}/api/student/portal`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ id, name })
+            });
+            const payload = await response.json().catch(() => ({}));
             if (!response.ok) {
-                throw new Error('Student data not found.');
+                throw new Error(payload.error || payload.message || 'Student data not found.');
             }
-            const studentData = await response.json();
+            const studentData = payload.student;
 
-            // Verify that the fetched student's name matches the input name (case-insensitive)
-            if (studentData.name.toLowerCase() !== name.toLowerCase()) {
+            // Keep a client-side check as a second line of defense; the server
+            // also verifies the name before returning classroom information.
+            if (!studentData || studentData.name.toLowerCase() !== name.toLowerCase()) {
                 throw new Error('Student name does not match the ID.');
             }
 
@@ -88,6 +92,9 @@ document.addEventListener('DOMContentLoaded', () => {
             }).catch(err => console.error("Logging failed", err));
 
             displayReportCard(currentStudentData);
+            if (window.Classroom && typeof window.Classroom.renderStudent === 'function') {
+                window.Classroom.renderStudent(payload);
+            }
             resetInactivityTimer(); // Start the inactivity timer on successful login
 
         } catch (error) {
@@ -308,6 +315,9 @@ document.addEventListener('DOMContentLoaded', () => {
 
         // Clear state and form inputs
         currentStudentData = null;
+        if (window.Classroom && typeof window.Classroom.clearStudent === 'function') {
+            window.Classroom.clearStudent();
+        }
         loginForm.reset();
 
         // Switch views

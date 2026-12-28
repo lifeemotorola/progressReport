@@ -612,16 +612,398 @@ class LogRepository {
   }
 }
 
+const ATTENDANCE_STATUSES = ['present', 'absent', 'late', 'excused'];
+
+function featureValidationError(message) {
+  const error = new Error(message);
+  error.status = 400;
+  return error;
+}
+
+function validateFeatureString(value, field, maxLength) {
+  try {
+    validateOptionalString(value, field, maxLength);
+  } catch (error) {
+    throw featureValidationError(error.message);
+  }
+}
+
+function cleanAttendanceDate(value, field = 'date') {
+  if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(value)) {
+    throw featureValidationError(`${field} must use YYYY-MM-DD format.`);
+  }
+  const date = new Date(`${value}T00:00:00.000Z`);
+  if (Number.isNaN(date.getTime()) || date.toISOString().slice(0, 10) !== value) {
+    throw featureValidationError(`${field} must be a valid calendar date.`);
+  }
+  return value;
+}
+
+function optionalAttendanceDate(value, field) {
+  if (value === undefined || value === null || value === '') return null;
+  return cleanAttendanceDate(value, field);
+}
+
+function attendanceFromRow(row) {
+  if (!row) return null;
+  return {
+    _id: row.id,
+    studentId: row.student_id,
+    date: row.attendance_date,
+    status: row.status,
+    note: row.note ?? null,
+    markedBy: row.marked_by ?? null,
+    markedByEmail: row.marked_by_email ?? null,
+    studentName: row.student_name ?? null,
+    className: row.student_class_name ?? null,
+    sponsorId: row.sponsor_id ?? null,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at
+  };
+}
+
+function cleanAttendance(input = {}) {
+  const status = typeof input.status === 'string' ? input.status.trim().toLowerCase() : input.status;
+  if (!ATTENDANCE_STATUSES.includes(status)) {
+    throw featureValidationError(`status must be one of: ${ATTENDANCE_STATUSES.join(', ')}.`);
+  }
+  const note = input.note === undefined || input.note === null || input.note === '' ? null : input.note;
+  validateFeatureString(note, 'attendance.note', 500);
+  return {
+    date: cleanAttendanceDate(input.date),
+    status,
+    note
+  };
+}
+
+class AttendanceRepository {
+  constructor(client) {
+    this.client = client;
+  }
+
+  async get(studentId, date) {
+    const row = await this.client.first(
+      `SELECT a.*, s.name AS student_name, s.class_name AS student_class_name, s.sponsor_id
+       FROM attendance a JOIN students s ON s.id = a.student_id
+       WHERE a.student_id = ? AND a.attendance_date = ?`,
+      [studentId, cleanAttendanceDate(date)]
+    );
+    return attendanceFromRow(row);
+  }
+
+  async upsert(studentId, input, metadata = {}) {
+    if (typeof studentId !== 'string' || !studentId.trim()) {
+      throw featureValidationError('A student ID is required.');
+    }
+    if (typeof metadata.markedBy !== 'string' || !metadata.markedBy.trim()) {
+      throw featureValidationError('A staff member is required to mark attendance.');
+    }
+    const value = cleanAttendance(input);
+    const timestamp = now();
+    await this.client.run(
+      `INSERT INTO attendance (student_id, attendance_date, status, note, marked_by,
+        marked_by_email, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+       ON CONFLICT(student_id, attendance_date) DO UPDATE SET
+        status = excluded.status, note = excluded.note, marked_by = excluded.marked_by,
+        marked_by_email = excluded.marked_by_email, updated_at = excluded.updated_at`,
+      [
+        studentId,
+        value.date,
+        value.status,
+        value.note,
+        metadata.markedBy,
+        metadata.markedByEmail ?? null,
+        timestamp,
+        timestamp
+      ]
+    );
+    return this.get(studentId, value.date);
+  }
+
+  async list(query = {}) {
+    const where = [];
+    const params = [];
+    const studentId = query.studentId === undefined || query.studentId === null || query.studentId === ''
+      ? null : String(query.studentId).trim();
+    const sponsorId = query.sponsorId === undefined || query.sponsorId === null || query.sponsorId === ''
+      ? null : String(query.sponsorId).trim();
+    if (studentId) {
+      where.push('a.student_id = ?');
+      params.push(studentId);
+    }
+    if (sponsorId) {
+      where.push('s.sponsor_id = ?');
+      params.push(sponsorId);
+    }
+    const startDate = optionalAttendanceDate(query.startDate, 'startDate');
+    const endDate = optionalAttendanceDate(query.endDate, 'endDate');
+    if (startDate) {
+      where.push('a.attendance_date >= ?');
+      params.push(startDate);
+    }
+    if (endDate) {
+      where.push('a.attendance_date <= ?');
+      params.push(endDate);
+    }
+    const requestedLimit = Number(query.limit || 500);
+    const limit = Number.isInteger(requestedLimit) ? Math.max(1, Math.min(requestedLimit, 5000)) : 500;
+    params.push(limit);
+    const whereSql = where.length ? ` WHERE ${where.join(' AND ')}` : '';
+    const rows = await this.client.all(
+      `SELECT a.*, s.name AS student_name, s.class_name AS student_class_name, s.sponsor_id
+       FROM attendance a JOIN students s ON s.id = a.student_id${whereSql}
+       ORDER BY a.attendance_date DESC, a.id DESC LIMIT ?`,
+      params
+    );
+    return rows.map(attendanceFromRow);
+  }
+
+  async listForStudent(studentId, query = {}) {
+    return this.list({ ...query, studentId });
+  }
+
+  async removeForStudent(studentId) {
+    await this.client.run('DELETE FROM attendance WHERE student_id = ?', [studentId]);
+  }
+
+  restoreStatements(records) {
+    return records.map(record => {
+      const studentId = record.studentId ?? record.student_id;
+      if (typeof studentId !== 'string' || !studentId.trim()) {
+        throw featureValidationError('Each attendance record requires a student ID.');
+      }
+      const value = cleanAttendance(record);
+      const markedBy = record.markedBy ?? record.marked_by;
+      if (typeof markedBy !== 'string' || !markedBy.trim()) {
+        throw featureValidationError('Each attendance record requires a staff member.');
+      }
+      const createdAt = asDate(record.createdAt ?? record.created_at, now());
+      const updatedAt = asDate(record.updatedAt ?? record.updated_at, createdAt);
+      return {
+        sql: `INSERT INTO attendance (student_id, attendance_date, status, note, marked_by,
+          marked_by_email, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+          ON CONFLICT(student_id, attendance_date) DO UPDATE SET status = excluded.status,
+          note = excluded.note, marked_by = excluded.marked_by,
+          marked_by_email = excluded.marked_by_email, updated_at = excluded.updated_at`,
+        params: [
+          studentId,
+          value.date,
+          value.status,
+          value.note,
+          markedBy,
+          record.markedByEmail ?? record.marked_by_email ?? null,
+          createdAt,
+          updatedAt
+        ]
+      };
+    });
+  }
+}
+
+function announcementFromRow(row) {
+  if (!row) return null;
+  return {
+    _id: row.id,
+    sponsorId: row.sponsor_id,
+    className: row.class_name ?? null,
+    title: row.title,
+    body: row.body,
+    createdBy: row.created_by ?? null,
+    createdByEmail: row.created_by_email ?? null,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at
+  };
+}
+
+function cleanAnnouncement(input = {}, existing = null) {
+  const value = (key, fallback = null) => {
+    if (input[key] !== undefined) return input[key];
+    return existing ? existing[key] : fallback;
+  };
+  const announcement = {
+    sponsorId: value('sponsorId'),
+    className: value('className', null),
+    title: value('title'),
+    body: value('body')
+  };
+  if (typeof announcement.sponsorId !== 'string' || !announcement.sponsorId.trim()) {
+    throw featureValidationError('An instructor sponsor is required for an announcement.');
+  }
+  if (announcement.className === '') announcement.className = null;
+  validateFeatureString(announcement.sponsorId, 'announcement.sponsorId', 255);
+  validateFeatureString(announcement.className, 'announcement.className', 100);
+  for (const [field, limit] of [['title', 120], ['body', 5000]]) {
+    if (typeof announcement[field] !== 'string' || !announcement[field].trim()) {
+      throw featureValidationError(`Announcement ${field} is required.`);
+    }
+    if (announcement[field].length > limit) {
+      throw featureValidationError(`Announcement ${field} exceeds the ${limit} character limit.`);
+    }
+  }
+  return {
+    sponsorId: announcement.sponsorId.trim(),
+    className: announcement.className ? announcement.className.trim() : null,
+    title: announcement.title.trim(),
+    body: announcement.body.trim()
+  };
+}
+
+class AnnouncementRepository {
+  constructor(client) {
+    this.client = client;
+  }
+
+  async get(id) {
+    return announcementFromRow(await this.client.first('SELECT * FROM announcements WHERE id = ?', [id]));
+  }
+
+  async getForOwner(id, sponsorId = null) {
+    if (!sponsorId) return this.get(id);
+    const row = await this.client.first(
+      'SELECT * FROM announcements WHERE id = ? AND sponsor_id = ?',
+      [id, sponsorId]
+    );
+    return announcementFromRow(row);
+  }
+
+  async create(input, metadata = {}) {
+    const announcement = cleanAnnouncement(input);
+    if (typeof metadata.createdBy !== 'string' || !metadata.createdBy.trim()) {
+      throw featureValidationError('A staff member is required to create an announcement.');
+    }
+    const timestamp = now();
+    const rows = await this.client.all(
+      `INSERT INTO announcements (sponsor_id, class_name, title, body, created_by,
+        created_by_email, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+       RETURNING *`,
+      [
+        announcement.sponsorId,
+        announcement.className,
+        announcement.title,
+        announcement.body,
+        metadata.createdBy,
+        metadata.createdByEmail ?? null,
+        timestamp,
+        timestamp
+      ]
+    );
+    return announcementFromRow(rows[0]);
+  }
+
+  async list(query = {}) {
+    const where = [];
+    const params = [];
+    const sponsorId = query.sponsorId === undefined || query.sponsorId === null || query.sponsorId === ''
+      ? null : String(query.sponsorId).trim();
+    const className = query.className === undefined || query.className === null || query.className === ''
+      ? null : String(query.className).trim();
+    if (sponsorId) {
+      where.push('sponsor_id = ?');
+      params.push(sponsorId);
+    }
+    if (className) {
+      where.push('class_name = ?');
+      params.push(className);
+    }
+    const requestedLimit = Number(query.limit || 200);
+    const limit = Number.isInteger(requestedLimit) ? Math.max(1, Math.min(requestedLimit, 1000)) : 200;
+    params.push(limit);
+    const whereSql = where.length ? ` WHERE ${where.join(' AND ')}` : '';
+    const rows = await this.client.all(
+      `SELECT * FROM announcements${whereSql} ORDER BY created_at DESC, id DESC LIMIT ?`,
+      params
+    );
+    return rows.map(announcementFromRow);
+  }
+
+  async listForStudent(student) {
+    if (!student || !student.sponsorId) return [];
+    const rows = await this.client.all(
+      `SELECT * FROM announcements
+       WHERE sponsor_id = ? AND (class_name IS NULL OR LOWER(TRIM(class_name)) = LOWER(TRIM(?)))
+       ORDER BY created_at DESC, id DESC LIMIT 200`,
+      [student.sponsorId, student.className || '']
+    );
+    return rows.map(announcementFromRow);
+  }
+
+  async update(id, input, { sponsorId = null } = {}) {
+    const existing = await this.getForOwner(id, sponsorId);
+    if (!existing) return null;
+    const announcement = cleanAnnouncement({ ...input, sponsorId: existing.sponsorId }, existing);
+    const timestamp = now();
+    const ownershipClause = sponsorId ? ' AND sponsor_id = ?' : '';
+    const params = [announcement.className, announcement.title, announcement.body, timestamp, id];
+    if (sponsorId) params.push(sponsorId);
+    const result = await this.client.run(
+      `UPDATE announcements SET class_name = ?, title = ?, body = ?, updated_at = ?
+       WHERE id = ?${ownershipClause}`,
+      params
+    );
+    if (result.meta && Number(result.meta.changes || 0) === 0) return null;
+    return this.get(id);
+  }
+
+  async remove(id, { sponsorId = null } = {}) {
+    const existing = await this.getForOwner(id, sponsorId);
+    if (!existing) return null;
+    const ownershipClause = sponsorId ? ' AND sponsor_id = ?' : '';
+    const params = sponsorId ? [id, sponsorId] : [id];
+    const result = await this.client.run(
+      `DELETE FROM announcements WHERE id = ?${ownershipClause}`,
+      params
+    );
+    if (result.meta && Number(result.meta.changes || 0) === 0) return null;
+    return existing;
+  }
+
+  restoreStatements(records) {
+    return records.map(record => {
+      const announcement = cleanAnnouncement(record);
+      const createdBy = record.createdBy ?? record.created_by;
+      if (typeof createdBy !== 'string' || !createdBy.trim()) {
+        throw featureValidationError('Each announcement requires a staff member.');
+      }
+      const createdAt = asDate(record.createdAt ?? record.created_at, now());
+      const updatedAt = asDate(record.updatedAt ?? record.updated_at, createdAt);
+      return {
+        sql: `INSERT INTO announcements (id, sponsor_id, class_name, title, body, created_by,
+          created_by_email, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+          ON CONFLICT(id) DO UPDATE SET sponsor_id = excluded.sponsor_id,
+          class_name = excluded.class_name, title = excluded.title, body = excluded.body,
+          created_by = excluded.created_by, created_by_email = excluded.created_by_email,
+          created_at = excluded.created_at, updated_at = excluded.updated_at`,
+        params: [
+          record._id ?? record.id ?? null,
+          announcement.sponsorId,
+          announcement.className,
+          announcement.title,
+          announcement.body,
+          createdBy,
+          record.createdByEmail ?? record.created_by_email ?? null,
+          createdAt,
+          updatedAt
+        ]
+      };
+    });
+  }
+}
+
 const db = new D1Client();
 const students = new StudentRepository(db);
 const settings = new SettingsRepository(db);
 const logs = new LogRepository(db);
+const attendance = new AttendanceRepository(db);
+const announcements = new AnnouncementRepository(db);
 
 async function createBackup(client = db) {
-  const [studentRows, settingRows, logRows] = await Promise.all([
+  const [studentRows, settingRows, logRows, attendanceRows, announcementRows] = await Promise.all([
     client.all('SELECT * FROM students ORDER BY created_at ASC, id ASC'),
     client.all('SELECT * FROM settings ORDER BY sponsor_id ASC'),
-    client.all('SELECT * FROM logs ORDER BY timestamp ASC, id ASC')
+    client.all('SELECT * FROM logs ORDER BY timestamp ASC, id ASC'),
+    client.all('SELECT * FROM attendance ORDER BY attendance_date ASC, id ASC'),
+    client.all('SELECT * FROM announcements ORDER BY created_at ASC, id ASC')
   ]);
   return {
     timestamp: now(),
@@ -629,7 +1011,9 @@ async function createBackup(client = db) {
     data: {
       students: studentRows.map(studentFromRow),
       settings: settingRows.map(settingsFromRow),
-      logs: logRows.map(logFromRow)
+      logs: logRows.map(logFromRow),
+      attendance: attendanceRows.map(attendanceFromRow),
+      announcements: announcementRows.map(announcementFromRow)
     }
   };
 }
@@ -638,21 +1022,30 @@ async function restoreBackup(data, client = db) {
   if (!data || !Array.isArray(data.students)) {
     throw new Error('Invalid backup file format: data.students must be an array.');
   }
-  if (data.settings !== undefined && !Array.isArray(data.settings)) {
-    throw new Error('Invalid backup file format: data.settings must be an array.');
+  for (const field of ['settings', 'attendance', 'announcements']) {
+    if (data[field] !== undefined && !Array.isArray(data[field])) {
+      throw new Error(`Invalid backup file format: data.${field} must be an array.`);
+    }
   }
 
-  // Keep the existing restore behavior: students and settings are restored,
-  // while activity logs are intentionally left untouched.
+  // Keep the existing restore behavior for activity logs: they are intentionally
+  // left untouched. New classroom records are restored after their students.
   const statements = [
     ...new StudentRepository(client).restoreStatements(data.students),
-    ...new SettingsRepository(client).restoreStatements(data.settings || [])
+    ...new SettingsRepository(client).restoreStatements(data.settings || []),
+    ...new AttendanceRepository(client).restoreStatements(data.attendance || []),
+    ...new AnnouncementRepository(client).restoreStatements(data.announcements || [])
   ];
   // D1 batch sizes are intentionally conservative; each batch is atomic.
   for (let index = 0; index < statements.length; index += 50) {
     await client.batch(statements.slice(index, index + 50));
   }
-  return { students: data.students.length, settings: (data.settings || []).length };
+  return {
+    students: data.students.length,
+    settings: (data.settings || []).length,
+    attendance: (data.attendance || []).length,
+    announcements: (data.announcements || []).length
+  };
 }
 
 function createDatabase(env = process.env) {
@@ -662,6 +1055,8 @@ function createDatabase(env = process.env) {
     students: new StudentRepository(client),
     settings: new SettingsRepository(client),
     logs: new LogRepository(client),
+    attendance: new AttendanceRepository(client),
+    announcements: new AnnouncementRepository(client),
     createBackup: () => createBackup(client),
     restoreBackup: data => restoreBackup(data, client)
   };
@@ -674,12 +1069,18 @@ module.exports = {
   students,
   settings,
   logs,
+  attendance,
+  announcements,
   createBackup,
   restoreBackup,
   studentFromRow,
   settingsFromRow,
   logFromRow,
+  attendanceFromRow,
+  announcementFromRow,
   cleanStudent,
   cleanSettings,
+  cleanAttendance,
+  cleanAnnouncement,
   normalizeParams
 };

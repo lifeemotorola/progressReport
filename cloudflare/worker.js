@@ -17,7 +17,7 @@ const D1_BATCH_PATH = '/__internal/d1/batch';
 const MAX_UPLOAD_SIZE = 16 * 1024 * 1024;
 const PUBLIC_FILES = new Set([
   'index.html', 'admin.html', 'student.html', 'student-list.html',
-  'superadmin.html', 'script.js', 'admin.js', 'style.css', 'logo.png',
+  'superadmin.html', 'script.js', 'admin.js', 'classroom.js', 'style.css', 'logo.png',
   'apple-touch-icon.png', 'favicon-96x96.png', 'favicon.ico', 'favicon.svg',
   'site.webmanifest', 'web-app-manifest-192x192.png', 'web-app-manifest-512x512.png'
 ]);
