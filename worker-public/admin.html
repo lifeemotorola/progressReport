@@ -1089,7 +1089,7 @@
                     <td class="px-6 py-4 whitespace-nowrap text-right text-sm font-medium">
                         ${!showArchived ?
                         `<button onclick="promoteStudent('${student.id}')" class="text-green-600 hover:text-green-900 mr-3 cursor-pointer" title="Promote"><i class="fa-solid fa-arrow-trend-up"></i></button>
-                         <button onclick="printStudentReport('${student.id}')" class="text-gray-600 hover:text-gray-900 mr-3 cursor-pointer" title="Print Report"><i class="fa-solid fa-print"></i></button>
+                         <button onclick="printStudentReport('${student.id}')" class="text-gray-600 hover:text-gray-900 mr-3 cursor-pointer" title="Print / Save as PDF"><i class="fa-solid fa-print"></i></button>
                          <button onclick="openEditModal('${student.id}')" class="text-indigo-600 hover:text-indigo-900 cursor-pointer">Edit</button>`
                         : '' }
                     </td>
@@ -1441,6 +1441,9 @@
             document.body.removeChild(link);
         }
 
+        // Prints one student's report card as a single full A4 sheet
+        // (210mm x 297mm portrait). In the print dialog choose
+        // "Save as PDF" to download it as a one-page A4 PDF.
         function printStudentReport(id) {
             const student = students.find(s => s.id === id);
             if (!student) return;
@@ -1456,6 +1459,9 @@
             };
 
             const safeVal = (v) => (v === null || v === undefined || v === '') ? '-' : v;
+            const escapeHtml = (v) => String(v ?? '').replace(/[&<>"']/g, (ch) => ({
+                '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
+            }[ch]));
 
             let rowsHtml = '';
             student.subjects.forEach(sub => {
@@ -1468,79 +1474,256 @@
 
                 rowsHtml += `
                     <tr>
-                        <td class="border px-4 py-2">${sub.name}</td>
-                        <td class="border px-2 py-2 text-center">${safeVal(sub.p1)}</td>
-                        <td class="border px-2 py-2 text-center">${safeVal(sub.p2)}</td>
-                        <td class="border px-2 py-2 text-center">${safeVal(sub.p3)}</td>
-                        <td class="border px-2 py-2 text-center">${safeVal(sub.exam1)}</td>
-                        <td class="border px-2 py-2 text-center font-bold bg-gray-50">${avg1 !== null ? avg1.toFixed(1) : '-'}</td>
-                        <td class="border px-2 py-2 text-center">${safeVal(sub.p4)}</td>
-                        <td class="border px-2 py-2 text-center">${safeVal(sub.p5)}</td>
-                        <td class="border px-2 py-2 text-center">${safeVal(sub.p6)}</td>
-                        <td class="border px-2 py-2 text-center">${safeVal(sub.exam2)}</td>
-                        <td class="border px-2 py-2 text-center font-bold bg-gray-50">${avg2 !== null ? avg2.toFixed(1) : '-'}</td>
-                        <td class="border px-2 py-2 text-center font-bold">${yearly !== null ? yearly.toFixed(1) : '-'}</td>
-                        <td class="border px-2 py-2 text-center">${yearly !== null ? getGrade(yearly) : '-'}</td>
-                        <td class="border px-4 py-2 text-sm italic">${sub.comment || ''}</td>
+                        <td class="subject">${escapeHtml(sub.name)}</td>
+                        <td class="center">${escapeHtml(safeVal(sub.p1))}</td>
+                        <td class="center">${escapeHtml(safeVal(sub.p2))}</td>
+                        <td class="center">${escapeHtml(safeVal(sub.p3))}</td>
+                        <td class="center">${escapeHtml(safeVal(sub.exam1))}</td>
+                        <td class="center avg">${avg1 !== null ? avg1.toFixed(1) : '-'}</td>
+                        <td class="center">${escapeHtml(safeVal(sub.p4))}</td>
+                        <td class="center">${escapeHtml(safeVal(sub.p5))}</td>
+                        <td class="center">${escapeHtml(safeVal(sub.p6))}</td>
+                        <td class="center">${escapeHtml(safeVal(sub.exam2))}</td>
+                        <td class="center avg">${avg2 !== null ? avg2.toFixed(1) : '-'}</td>
+                        <td class="center yearly">${yearly !== null ? yearly.toFixed(1) : '-'}</td>
+                        <td class="center">${yearly !== null ? getGrade(yearly) : '-'}</td>
+                        <td class="remarks-cell">${escapeHtml(sub.comment || '')}</td>
                     </tr>
                 `;
             });
 
             const printWindow = window.open('', '_blank');
+            if (!printWindow) return;
             printWindow.document.write(`
                 <!DOCTYPE html>
                 <html>
                 <head>
-                    <title>Report Card - ${student.name}</title>
-                    <script src="https://cdn.tailwindcss.com"><\/script>
+                    <meta charset="UTF-8">
+                    <title>Report Card - ${escapeHtml(student.name)}</title>
+                    <style>
+                        /* Full A4 sheet (portrait): the report card fills the
+                           whole page when printed or saved as PDF. The page
+                           margin is zero; the sheet padding keeps content
+                           inside normal printer margins. Height is 296mm
+                           (1mm slack) so browsers add no blank second page. */
+                        @page { size: A4 portrait; margin: 0; }
+                        * { box-sizing: border-box; }
+                        html, body { margin: 0; padding: 0; }
+                        body {
+                            font-family: 'Segoe UI', Arial, sans-serif;
+                            color: #111827;
+                            background: #fff;
+                            -webkit-print-color-adjust: exact;
+                            print-color-adjust: exact;
+                        }
+                        .sheet {
+                            width: 210mm;
+                            height: 296mm;
+                            padding: 12mm 12mm 10mm;
+                            display: flex;
+                            flex-direction: column;
+                            background: #fff;
+                        }
+                        .letterhead {
+                            text-align: center;
+                            border-bottom: 2.5px solid #4f46e5;
+                            padding-bottom: 5mm;
+                            margin-bottom: 6mm;
+                        }
+                        .letterhead h1 {
+                            margin: 0 0 3mm;
+                            font-size: 22pt;
+                            text-transform: uppercase;
+                            letter-spacing: 0.02em;
+                        }
+                        .letterhead-row {
+                            display: flex;
+                            align-items: center;
+                            justify-content: space-between;
+                            gap: 6mm;
+                        }
+                        .letterhead img {
+                            width: 20mm;
+                            height: 20mm;
+                            padding: 1.5mm;
+                            border: 1px solid #e0e7ff;
+                            border-radius: 50%;
+                            background: #fff;
+                            object-fit: contain;
+                            flex-shrink: 0;
+                        }
+                        .school-lines p { margin: 0 0 1mm; font-size: 10pt; }
+                        .school-lines .motto { font-style: italic; color: #6b7280; }
+                        .title-row {
+                            display: flex;
+                            justify-content: space-between;
+                            align-items: flex-start;
+                            padding-bottom: 5mm;
+                            margin-bottom: 6mm;
+                            border-bottom: 1px solid #f3f4f6;
+                        }
+                        .title-row h2 { margin: 0 0 1mm; font-size: 16pt; }
+                        .title-row .year { color: #4f46e5; font-weight: 600; font-size: 11pt; }
+                        .overall-grade {
+                            text-align: center;
+                            background: #eef2ff;
+                            border: 1px solid #e0e7ff;
+                            border-radius: 2mm;
+                            padding: 2mm 5mm;
+                        }
+                        .overall-grade .label {
+                            font-size: 7.5pt;
+                            font-weight: 700;
+                            text-transform: uppercase;
+                            letter-spacing: 0.05em;
+                            color: #4f46e5;
+                        }
+                        .overall-grade .grade { font-size: 18pt; font-weight: 700; color: #4338ca; }
+                        .details {
+                            display: grid;
+                            grid-template-columns: 1fr 1fr 1fr 1fr;
+                            gap: 4mm;
+                            background: #f9fafb;
+                            border: 1px solid #e5e7eb;
+                            border-radius: 3mm;
+                            padding: 4mm 5mm;
+                            margin-bottom: 6mm;
+                        }
+                        .details .label {
+                            font-size: 7.5pt;
+                            text-transform: uppercase;
+                            letter-spacing: 0.05em;
+                            color: #6b7280;
+                        }
+                        .details .value { font-weight: 600; font-size: 11pt; margin-top: 1mm; }
+                        /* Grows to fill the sheet so the remarks and
+                           signatures sit at the bottom of the page */
+                        .table-wrap {
+                            flex: 1 1 auto;
+                            display: flex;
+                            flex-direction: column;
+                            min-height: 0;
+                            margin-bottom: 6mm;
+                        }
+                        table {
+                            flex: 1 1 auto;
+                            width: 100%;
+                            border-collapse: collapse;
+                            table-layout: fixed;
+                            font-size: 9pt;
+                            border: 1px solid #e5e7eb;
+                        }
+                        th, td { border: 1px solid #e5e7eb; padding: 1.8mm 1.2mm; }
+                        thead th {
+                            background: #f3f4f6;
+                            font-size: 7.5pt;
+                            text-transform: uppercase;
+                            color: #374151;
+                        }
+                        td.subject { text-align: left; font-weight: 600; width: 18%; font-size: 8.5pt; overflow-wrap: anywhere; }
+                                                td.remarks-cell { width: 9.5%; font-style: italic; overflow-wrap: anywhere; }
+                        th:nth-child(2), td:nth-child(2),
+                        th:nth-child(3), td:nth-child(3),
+                        th:nth-child(4), td:nth-child(4),
+                        th:nth-child(7), td:nth-child(7),
+                        th:nth-child(8), td:nth-child(8),
+                        th:nth-child(9), td:nth-child(9) { width: 5%; }
+                        th:nth-child(5), td:nth-child(5),
+                        th:nth-child(10), td:nth-child(10) { width: 8%; }
+                        th:nth-child(6), td:nth-child(6),
+                        th:nth-child(11), td:nth-child(11),
+                        th:nth-child(12), td:nth-child(12) { width: 7%; }
+                        th:nth-child(13), td:nth-child(13) { width: 5.5%; }
+                        td.center, th.center { text-align: center; }
+                        td.avg { background: #eef2ff; font-weight: 700; }
+                        td.yearly { background: #f3f4f6; font-weight: 700; }
+                        tfoot td { background: #f9fafb; font-weight: 700; }
+                        .remarks {
+                            background: #eef2ff;
+                            border: 1px solid #e0e7ff;
+                            border-radius: 3mm;
+                            padding: 4mm 5mm;
+                            margin-bottom: 10mm;
+                            font-size: 10pt;
+                        }
+                        .remarks strong { color: #312e81; }
+                        .signatures { display: flex; justify-content: space-between; gap: 20mm; }
+                        .signature-box { width: 42%; text-align: center; font-size: 10pt; color: #374151; }
+                        .signature-line { height: 14mm; border-bottom: 1px solid #374151; margin-bottom: 2mm; }
+                        .signature-box p { margin: 0; }
+                    </style>
                 </head>
-                <body class="p-8 bg-white">
-                    <div class="max-w-4xl mx-auto border border-gray-300 p-8 rounded-xl">
-                        <div class="text-center border-b-2 border-indigo-600 pb-6 mb-6">
-                             <h1 class="text-3xl font-bold text-gray-900 uppercase">Emmanuel Suah Academy</h1>
-                             <p class="text-gray-600">New Israel Community, Brewerville, Montserrado County, Liberia</p>
+                <body>
+                    <div class="sheet">
+                        <div class="letterhead">
+                            <h1>Emmanuel Suah Academy</h1>
+                            <div class="letterhead-row">
+                                <img src="logo.png" alt="" onerror="this.remove()">
+                                <div class="school-lines">
+                                    <p><strong>New Israel Community, Brewerville, Montserrado County, Liberia</strong></p>
+                                    <p>Contact: +231 777-000-000 | Email: info@emmanuelsuah.edu.lr</p>
+                                    <p class="motto">"Knowledge is Power"</p>
+                                </div>
+                                <img src="logo.png" alt="" onerror="this.remove()">
+                            </div>
                         </div>
-                        <div class="grid grid-cols-2 gap-4 mb-6 text-sm">
-                            <div><strong>Name:</strong> ${student.name}</div>
-                            <div><strong>ID:</strong> ${student.id}</div>
-                            <div><strong>Class:</strong> ${student.class}</div>
-                            <div><strong>Academic Year:</strong> ${student.year}</div>
+                        <div class="title-row">
+                            <div>
+                                <h2>Annual Student Progress Report</h2>
+                                <div class="year">${escapeHtml(student.year || '')}</div>
+                            </div>
+                            <div class="overall-grade">
+                                <div class="label">Overall Grade</div>
+                                <div class="grade">${getGrade(stats.percentage)}</div>
+                            </div>
                         </div>
-                        <table class="w-full border-collapse border border-gray-300 text-sm mb-6">
-                            <thead class="bg-gray-100">
-                                <tr>
-                                    <th class="border px-4 py-2 text-left">Subject</th>
-                                    <th class="border px-2 py-2">1st</th>
-                                    <th class="border px-2 py-2">2nd</th>
-                                    <th class="border px-2 py-2">3rd</th>
-                                    <th class="border px-2 py-2">1st Sem</th>
-                                    <th class="border px-2 py-2">Avg1</th>
-                                    <th class="border px-2 py-2">4th</th>
-                                    <th class="border px-2 py-2">5th</th>
-                                    <th class="border px-2 py-2">6th</th>
-                                    <th class="border px-2 py-2">2nd Sem</th>
-                                    <th class="border px-2 py-2">Avg2</th>
-                                    <th class="border px-2 py-2">Yearly</th>
-                                    <th class="border px-2 py-2">Grade</th>
-                                    <th class="border px-4 py-2 text-left">Remarks</th>
-                                </tr>
-                            </thead>
-                            <tbody>${rowsHtml}</tbody>
-                            <tfoot>
-                                <tr class="bg-gray-50 font-bold">
-                                    <td colspan="9" class="border px-4 py-2 text-right">Overall Percentage:</td>
-                                    <td class="border px-2 py-2 text-center">${stats.percentage.toFixed(1)}%</td>
-                                    <td class="border px-2 py-2 text-center">${getGrade(stats.percentage)}</td>
-                                    <td class="border"></td>
-                                </tr>
-                            </tfoot>
-                        </table>
-                        <div class="mt-8 pt-4 border-t border-gray-200">
-                            <p class="text-sm"><strong>Principal's Remarks:</strong> ${student.principalComment || 'No remarks.'}</p>
+                        <div class="details">
+                            <div><div class="label">Student Name</div><div class="value">${escapeHtml(student.name)}</div></div>
+                            <div><div class="label">Student ID</div><div class="value">${escapeHtml(student.id)}</div></div>
+                            <div><div class="label">Class / Section</div><div class="value">${escapeHtml(student.class || '-')}</div></div>
+                            <div><div class="label">Roll Number</div><div class="value">${escapeHtml(student.roll || '-')}</div></div>
+                        </div>
+                        <div class="table-wrap">
+                            <table>
+                                <thead>
+                                    <tr>
+                                        <th>Subject</th>
+                                        <th class="center">1st</th>
+                                        <th class="center">2nd</th>
+                                        <th class="center">3rd</th>
+                                        <th class="center">1st Sem</th>
+                                        <th class="center">Avg 1</th>
+                                        <th class="center">4th</th>
+                                        <th class="center">5th</th>
+                                        <th class="center">6th</th>
+                                        <th class="center">2nd Sem</th>
+                                        <th class="center">Avg 2</th>
+                                        <th class="center">Yearly</th>
+                                        <th class="center">Grade</th>
+                                        <th>Remarks</th>
+                                    </tr>
+                                </thead>
+                                <tbody>${rowsHtml}</tbody>
+                                <tfoot>
+                                    <tr>
+                                        <td colspan="11" style="text-align: right;">Overall Result (Cumulative Yearly Average):</td>
+                                        <td class="center yearly">${stats.percentage.toFixed(1)}%</td>
+                                        <td class="center">${getGrade(stats.percentage)}</td>
+                                        <td></td>
+                                    </tr>
+                                </tfoot>
+                            </table>
+                        </div>
+                        <div class="remarks"><strong>Principal's Remarks:</strong> ${escapeHtml(student.principalComment || 'No remarks provided.')}</div>
+                        <div class="signatures">
+                            <div class="signature-box"><div class="signature-line"></div><p>Principal's Signature</p></div>
+                            <div class="signature-box"><div class="signature-line"></div><p>Date</p></div>
                         </div>
                     </div>
                     <script>
-                        setTimeout(() => { window.print(); window.close(); }, 500);
+                        window.addEventListener('load', function () {
+                            setTimeout(function () { window.print(); window.close(); }, 300);
+                        });
                     <\/script>
                 </body>
                 </html>
