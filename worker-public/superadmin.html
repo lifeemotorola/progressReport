@@ -10,6 +10,11 @@
         body { font-family: 'Inter', sans-serif; background-color: #f3f4f6; }
         .fade-in { animation: fadeIn 0.4s ease-in-out; }
         .hidden { display: none; }
+        @media (max-width: 767px) {
+            #dashboard-controls { display: none; }
+            #dashboard-controls.mobile-menu-open { display: flex; }
+            .responsive-table { min-width: 700px; }
+        }
         @keyframes fadeIn { from { opacity: 0; transform: translateY(10px); } to { opacity: 1; transform: translateY(0); } }
 
         /* Toast Styles */
@@ -32,12 +37,12 @@
 <body class="min-h-screen flex flex-col items-center p-4">
 
     <!-- Header -->
-    <header class="w-full max-w-7xl flex justify-between items-center mb-6 px-4 md:px-0">
+    <header class="w-full max-w-7xl flex flex-wrap justify-between items-center gap-3 mb-6 px-0 sm:px-4 md:px-0">
         <div class="flex items-center gap-3 text-gray-800">
-            <i class="fa-solid fa-user-secret text-3xl"></i>
-            <h1 class="text-xl md:text-2xl font-bold">Super<span class="text-teal-600">Admin</span> Monitor</h1>
+            <i class="fa-solid fa-user-secret text-2xl md:text-3xl"></i>
+            <h1 class="text-lg sm:text-xl md:text-2xl font-bold">Super<span class="text-teal-600">Admin</span> Monitor</h1>
         </div>
-        <button onclick="logout()" id="logout-btn" class="hidden bg-gray-800 text-white px-4 py-2 rounded hover:bg-gray-700 transition">
+        <button onclick="logout()" id="logout-btn" class="hidden bg-gray-800 text-white px-3 py-2 text-sm rounded hover:bg-gray-700 transition">
             Logout
         </button>
     </header>
@@ -115,7 +120,7 @@
 
     <!-- Generic Message/Prompt Modal -->
     <div id="message-modal" class="hidden fixed inset-0 bg-gray-600/50 overflow-y-auto h-full w-full z-50 fade-in flex items-center justify-center p-4">
-        <div class="relative p-6 border w-96 md:w-[450px] shadow-lg rounded-xl bg-white">
+        <div class="relative p-4 sm:p-6 border w-96 md:w-[450px] shadow-lg rounded-xl bg-white">
             <div class="flex justify-between items-center mb-4">
                 <h3 class="text-lg font-bold text-gray-900" id="msg-modal-title">Notification</h3>
                 <button onclick="closeMessageModal()" class="text-gray-400 hover:text-gray-700 cursor-pointer">
@@ -138,10 +143,15 @@
     <div id="toast-container" class="fixed bottom-5 right-5 z-50 flex flex-col gap-2 pointer-events-none"></div>
 
     <!-- Dashboard Section -->
-    <div id="dashboard-section" class="hidden w-full max-w-7xl bg-white rounded-xl shadow-lg overflow-hidden fade-in flex flex-col h-[80vh]">
-        <div class="p-6 border-b border-gray-200 flex justify-between items-center bg-gray-50">
-            <h2 class="text-lg font-bold text-gray-800 mb-4 md:mb-0">Instructor Activity Logs</h2>
-            <div class="flex flex-wrap gap-2 items-center w-full md:w-auto justify-start md:justify-end">
+    <div id="dashboard-section" class="hidden w-full max-w-7xl bg-white rounded-xl shadow-lg overflow-hidden fade-in flex flex-col h-[75vh] md:h-[80vh]">
+        <div class="p-4 md:p-6 border-b border-gray-200 bg-gray-50">
+            <div class="flex justify-between items-center gap-3 mb-3 md:mb-0">
+                <h2 class="text-lg font-bold text-gray-800">Instructor Activity Logs</h2>
+                <button type="button" id="mobile-menu-btn" onclick="toggleMobileMenu()" class="md:hidden inline-flex items-center justify-center w-10 h-10 rounded-lg border border-gray-300 bg-white text-gray-700 hover:bg-gray-100 cursor-pointer" aria-label="Open superadmin menu" aria-controls="dashboard-controls" aria-expanded="false">
+                    <i id="mobile-menu-icon" class="fa-solid fa-bars text-xl"></i>
+                </button>
+            </div>
+            <div id="dashboard-controls" class="flex flex-wrap gap-2 items-center w-full justify-start md:justify-end">
                 <select id="user-type-filter" onchange="fetchLogs()" class="border border-gray-300 rounded px-2 py-1 text-sm focus:ring-teal-500 focus:border-teal-500 w-full sm:w-auto">
                     <option value="">All Users</option>
                     <option value="INSTRUCTOR">Instructors</option>
@@ -198,7 +208,7 @@
         </div>
 
         <div class="flex-1 overflow-auto p-0">
-            <table class="min-w-full divide-y divide-gray-200">
+            <table class="min-w-full responsive-table divide-y divide-gray-200">
                 <thead class="bg-gray-100 sticky top-0">
                     <tr>
                         <th class="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">Time</th>
@@ -225,7 +235,7 @@
 
     <!-- Forgot Password Modal -->
     <div id="forgot-password-modal" class="hidden fixed inset-0 bg-gray-600/50 overflow-y-auto h-full w-full z-50 fade-in flex items-center justify-center">
-        <div class="relative p-6 border w-96 shadow-lg rounded-xl bg-white">
+        <div class="relative p-4 sm:p-6 border w-96 shadow-lg rounded-xl bg-white">
             <div class="text-center">
                 <div class="mx-auto flex items-center justify-center h-12 w-12 rounded-full bg-indigo-100 mb-4">
                     <i class="fa-solid fa-key text-teal-600"></i>
@@ -244,7 +254,7 @@
 
     <!-- Log Details Modal -->
     <div id="log-modal" class="hidden fixed inset-0 bg-gray-600/50 overflow-y-auto h-full w-full z-50 fade-in flex items-center justify-center">
-        <div class="relative p-6 border w-11/12 md:w-1/2 shadow-lg rounded-xl bg-white">
+        <div class="relative p-4 sm:p-6 border w-11/12 md:w-1/2 shadow-lg rounded-xl bg-white">
             <div class="flex justify-between items-center mb-4 border-b pb-2">
                 <h3 class="text-lg font-bold text-gray-900">Log Details</h3>
                 <button onclick="closeLogModal()" class="text-gray-400 hover:text-gray-700 cursor-pointer">
@@ -269,7 +279,7 @@
 
     <!-- Instructors List Modal -->
     <div id="instructors-modal" class="hidden fixed inset-0 bg-gray-600/50 overflow-y-auto h-full w-full z-50 fade-in flex items-center justify-center">
-        <div class="relative p-6 border w-11/12 md:w-2/3 shadow-lg rounded-xl bg-white max-h-[80vh] flex flex-col">
+        <div class="relative p-4 sm:p-6 border w-11/12 md:w-2/3 shadow-lg rounded-xl bg-white max-h-[80vh] flex flex-col">
             <div class="flex justify-between items-center mb-4 border-b pb-2">
                 <h3 class="text-lg font-bold text-gray-900">Instructor List</h3>
                 <div class="flex items-center gap-3">
@@ -282,7 +292,7 @@
                 </div>
             </div>
             <div class="flex-1 overflow-auto">
-                <table class="min-w-full divide-y divide-gray-200">
+                <table class="min-w-full responsive-table divide-y divide-gray-200">
                     <thead class="bg-gray-50 sticky top-0">
                         <tr>
                             <th class="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase">Email</th>
@@ -305,7 +315,7 @@
 
     <!-- Instructor Signup Modal -->
     <div id="instructor-signup-modal" class="hidden fixed inset-0 bg-gray-600/50 overflow-y-auto h-full w-full z-50 fade-in flex items-center justify-center p-4">
-        <div class="relative p-6 border w-full max-w-md shadow-lg rounded-xl bg-white">
+        <div class="relative p-4 sm:p-6 border w-full max-w-md shadow-lg rounded-xl bg-white">
             <div class="flex justify-between items-center mb-4 border-b pb-2">
                 <h3 class="text-lg font-bold text-gray-900">Sign up instructor</h3>
                 <button type="button" onclick="closeInstructorSignup()" class="text-gray-400 hover:text-gray-700 cursor-pointer" aria-label="Close instructor signup">
@@ -347,7 +357,7 @@
 
     <!-- Students List Modal -->
     <div id="students-modal" class="hidden fixed inset-0 bg-gray-600/50 overflow-y-auto h-full w-full z-50 fade-in flex items-center justify-center">
-        <div class="relative p-6 border w-11/12 md:w-3/4 shadow-lg rounded-xl bg-white max-h-[80vh] flex flex-col">
+        <div class="relative p-4 sm:p-6 border w-11/12 md:w-3/4 shadow-lg rounded-xl bg-white max-h-[80vh] flex flex-col">
             <div class="flex justify-between items-center mb-4 border-b pb-2">
                 <h3 class="text-lg font-bold text-gray-900">All Registered Students</h3>
                 <button onclick="closeStudentsModal()" class="text-gray-400 hover:text-gray-700 cursor-pointer">
@@ -358,7 +368,7 @@
                 <input type="text" id="student-modal-search" onkeyup="filterModalStudents()" placeholder="Search by name, ID or class..." class="w-full border border-gray-300 rounded px-3 py-2 text-sm focus:ring-teal-500 focus:border-teal-500">
             </div>
             <div class="flex-1 overflow-auto">
-                <table class="min-w-full divide-y divide-gray-200">
+                <table class="min-w-full responsive-table divide-y divide-gray-200">
                     <thead class="bg-gray-50 sticky top-0">
                         <tr>
                             <th class="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase">Name</th>
@@ -381,7 +391,7 @@
 
     <!-- Student Grade Editing Modal -->
     <div id="student-edit-modal" class="hidden fixed inset-0 bg-gray-600/50 overflow-y-auto h-full w-full z-50 fade-in flex items-center justify-center p-4">
-        <div class="relative p-6 border w-full max-w-3xl shadow-lg rounded-xl bg-white max-h-[90vh] overflow-y-auto">
+        <div class="relative p-4 sm:p-6 border w-full max-w-3xl shadow-lg rounded-xl bg-white max-h-[90vh] overflow-y-auto">
             <div class="flex justify-between items-center mb-4 border-b pb-2">
                 <h3 class="text-lg font-bold text-gray-900">Edit student and grades</h3>
                 <button type="button" onclick="closeStudentEdit()" class="text-gray-400 hover:text-gray-700 cursor-pointer" aria-label="Close student editor">
@@ -431,7 +441,7 @@
 
     <!-- Student Transfer Modal -->
     <div id="student-transfer-modal" class="hidden fixed inset-0 bg-gray-600/50 overflow-y-auto h-full w-full z-50 fade-in flex items-center justify-center p-4">
-        <div class="relative p-6 border w-full max-w-md shadow-lg rounded-xl bg-white">
+        <div class="relative p-4 sm:p-6 border w-full max-w-md shadow-lg rounded-xl bg-white">
             <div class="flex justify-between items-center mb-4 border-b pb-2">
                 <h3 class="text-lg font-bold text-gray-900">Transfer student</h3>
                 <button type="button" onclick="closeStudentTransfer()" class="text-gray-400 hover:text-gray-700 cursor-pointer" aria-label="Close student transfer">
@@ -520,6 +530,7 @@
                         document.getElementById('login-section').classList.remove('hidden');
                         document.getElementById('dashboard-section').classList.add('hidden');
                         document.getElementById('logout-btn').classList.add('hidden');
+                        closeMobileMenu();
                     }
                 });
             } catch (e) {
@@ -562,6 +573,29 @@
         // Logout Handler
         function logout() {
             auth.signOut();
+        }
+
+        // Mobile navigation: the full toolbar is collapsed behind a hamburger
+        // on phones and remains expanded on desktop.
+        function setMobileMenu(open) {
+            const menu = document.getElementById('dashboard-controls');
+            const button = document.getElementById('mobile-menu-btn');
+            const icon = document.getElementById('mobile-menu-icon');
+            if (!menu || !button || !icon) return;
+            menu.classList.toggle('mobile-menu-open', open);
+            button.setAttribute('aria-expanded', String(open));
+            button.setAttribute('aria-label', open ? 'Close superadmin menu' : 'Open superadmin menu');
+            icon.classList.toggle('fa-bars', !open);
+            icon.classList.toggle('fa-xmark', open);
+        }
+
+        function toggleMobileMenu() {
+            const menu = document.getElementById('dashboard-controls');
+            setMobileMenu(!menu.classList.contains('mobile-menu-open'));
+        }
+
+        function closeMobileMenu() {
+            setMobileMenu(false);
         }
 
         // Fetch Logs
@@ -1530,6 +1564,14 @@
         // Allow pressing "Enter" in search box to trigger filter
         document.getElementById('search-input').addEventListener('keyup', (e) => {
             if (e.key === 'Enter') fetchLogs();
+        });
+
+        // Close the mobile panel after choosing an action, without affecting
+        // desktop behavior or the filter inputs themselves.
+        document.getElementById('dashboard-controls').addEventListener('click', event => {
+            if (event.target.closest('button') && window.matchMedia('(max-width: 767px)').matches) {
+                closeMobileMenu();
+            }
         });
 
         // Initialize Firebase
