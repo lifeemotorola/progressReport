@@ -29,6 +29,18 @@
       "bucket_name": "progressreport-uploads"
     }
   ],
+  // Cloudflare Workers Builds preview deployments (`npx wrangler preview`)
+  // require this block; production deploys ignore it. It is intentionally
+  // empty for now: previews do not inherit production bindings, so a
+  // preview Worker serves the static pages and its data routes return
+  // 503 ("binding is not configured") instead of touching real records.
+  // To give previews a working database/uploads, create staging resources
+  // (a `progressreport-preview` D1 database with the migrations applied,
+  // and a `progressreport-uploads-preview` R2 bucket) and declare them
+  // here under `previews.d1_databases` / `previews.r2_buckets` using the
+  // same binding names (DB/UPLOADS). Never point previews at the
+  // production resources above.
+  "previews": {},
   "triggers": {
     // Cloudflare numbers Sunday as 1; SUN avoids numeric-weekday ambiguity.
     "crons": ["0 0 * * SUN"]

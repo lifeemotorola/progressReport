@@ -18,6 +18,8 @@ The portal uses an Express API running inside a Cloudflare Worker, **Cloudflare 
 
 The existing D1 database is `progressreport`, and the existing R2 bucket is `progressreport-uploads`. The bindings in `wrangler.jsonc` are `DB`, `UPLOADS`, and `ASSETS`.
 
+Cloudflare Workers Builds preview deployments (`npx wrangler preview`, e.g. for pull requests) require a `previews` block in `wrangler.jsonc`. It is currently empty: previews do not inherit production bindings, so a preview serves the static pages and its data routes return 503 ("binding is not configured") rather than reading or writing real student records. For a preview with working data, create staging resources (a `progressreport-preview` D1 database — apply `migrations/` to it — and a `progressreport-uploads-preview` R2 bucket) and declare them under `previews.d1_databases` / `previews.r2_buckets` with the same `DB`/`UPLOADS` binding names. Never point `previews` at the production database or bucket.
+
 Apply the schema to a local database first:
 
 ```cmd
