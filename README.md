@@ -14,6 +14,27 @@ The portal uses an Express API running inside a Cloudflare Worker, **Cloudflare 
 - `backup.js` implements the weekly backup email. The Worker scheduled handler runs it on `0 0 * * SUN` (Sunday at 00:00 UTC). Local Node uses `0 0 * * 0`, where weekday `0` also means Sunday.
 - `worker-public/` is the only static-assets directory uploaded by Wrangler. It contains the frontend files used by both local Express and the Worker. The older `public/` directory is not used by this Worker configuration and its copies can differ from the root frontend files. When you edit a root frontend file, also update its `worker-public/` copy.
 
+## Classroom attendance and announcements
+
+Migration `migrations/0002_attendance_announcements.sql` adds:
+
+- `attendance`: one record per student and calendar date, with `present`, `absent`, `late`, or `excused` status, an optional note, and the staff member who marked it. Saving the same student/date updates that record.
+- `announcements`: class-group updates with an optional class name. A blank class name targets the whole instructor group; a named class targets only students whose `className` matches case-insensitively.
+
+Instructors can read and mark attendance only for their own students and manage announcements only for their own group. Superadmins can manage attendance and announcements across groups. Student deletion retains the existing student-management behavior and cascades attendance records. Permanent instructor deletion still leaves student records in D1 for a separate superadmin transfer.
+
+The instructor and superadmin dashboards include an **Attendance & Announcements** manager. The student report includes a read-only attendance summary/history and matching class announcements. The existing student portal still uses a name and student ID rather than student accounts; the new portal endpoint verifies both values on the server before returning classroom data. This does not resolve the older public student-lookup security warning above.
+
+The main API routes are `GET /api/attendance`, `PUT /api/attendance/:studentId`, `GET|POST /api/announcements`, and `PUT|DELETE /api/announcements/:id`. The student portal uses `POST /api/student/portal` with `{ "id": "...", "name": "..." }`.
+
+Apply the new migration locally before testing these features, and apply it to the remote D1 database only when you are ready to deploy:
+
+```cmd
+npm run db:migrate:local
+# Only with explicit approval and a planned deployment:
+npm run db:migrate:remote
+```
+
 ## Create or confirm the Cloudflare resources
 
 The existing D1 database is `progressreport`, and the existing R2 bucket is `progressreport-uploads`. The bindings in `wrangler.jsonc` are `DB`, `UPLOADS`, and `ASSETS`.

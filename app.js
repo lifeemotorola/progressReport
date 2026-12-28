@@ -9,7 +9,7 @@ function createApp({ env, database, auth, mailer, publicDirectory = null }) {
     throw new Error('createApp requires env, database, auth, and mailer.');
   }
 
-  const { students, settings, logs, createBackup, restoreBackup } = database;
+  const { students, settings, logs, attendance, announcements, createBackup, restoreBackup } = database;
   const SUPER_ADMINS = env.SUPER_ADMIN_EMAILS
     ? env.SUPER_ADMIN_EMAILS.split(',').map(email => email.trim().toLowerCase()).filter(Boolean)
     : [];
@@ -29,6 +29,39 @@ function createApp({ env, database, auth, mailer, publicDirectory = null }) {
   const gradesEqual = (left, right) =>
     JSON.stringify(comparable(left || [])) === JSON.stringify(comparable(right || []));
 
+  const getAccessibleStudent = async (user, studentId) => {
+    const student = await students.get(studentId);
+    if (!student) return null;
+    if (!isSuperAdmin(user) && student.sponsorId !== user.uid) return null;
+    return student;
+  };
+
+  const handleFeatureError = (res, error, fallback) => {
+    const status = error.status || 500;
+    if (status >= 500) console.error(fallback, error);
+    return res.status(status).json({
+      error: status === 400 ? error.message : fallback
+    });
+  };
+
+  const logClassroomAction = (req, action, details, student = null) => logs.create({
+    instructorId: req.user.uid,
+    instructorEmail: req.user.email || 'Unknown',
+    instructorName: req.user.name || 'Unknown',
+    studentId: student?._id || null,
+    studentName: student?.name || null,
+    action,
+    details
+  });
+
+  const summarizeAttendance = records => {
+    const summary = { total: records.length, present: 0, absent: 0, late: 0, excused: 0 };
+    records.forEach(record => {
+      if (Object.prototype.hasOwnProperty.call(summary, record.status)) summary[record.status] += 1;
+    });
+    return summary;
+  };
+
   const app = express();
   app.use(cors());
 
@@ -37,7 +70,7 @@ function createApp({ env, database, auth, mailer, publicDirectory = null }) {
 // env.ASSETS instead, so no Node filesystem access is needed in the bundle.
 if (publicDirectory) {
   const publicFiles = new Set(['index.html', 'admin.html', 'student.html', 'student-list.html',
-    'superadmin.html', 'script.js', 'admin.js', 'style.css', 'logo.png',
+    'superadmin.html', 'script.js', 'admin.js', 'classroom.js', 'style.css', 'logo.png',
     'apple-touch-icon.png', 'favicon-96x96.png', 'favicon.ico', 'favicon.svg',
     'site.webmanifest', 'web-app-manifest-192x192.png', 'web-app-manifest-512x512.png']);
   app.get('/:file', (req, res, next) => {
@@ -136,6 +169,63 @@ app.get('/api/students/:id', async (req, res) => {
   } catch (error) {
     console.error('Fetch student error:', error);
     res.status(500).json({ error: 'Server error while fetching student' });
+  }
+});
+
+// Student portal login with attendance and class announcements. The existing
+// student portal uses a name and ID rather than a student account; verify both
+// values here before returning any additional classroom information.
+app.post('/api/student/portal', async (req, res) => {
+  try {
+    const body = req.body || {};
+    const studentId = body.studentId ?? body.id;
+    const studentName = body.studentName ?? body.name;
+    if (typeof studentId !== 'string' || !studentId.trim() ||
+        typeof studentName !== 'string' || !studentName.trim()) {
+      return res.status(400).json({ error: 'Student name and ID are required.' });
+    }
+
+    let student = await students.get(studentId.trim());
+    if (!student) return res.status(404).json({ error: 'Invalid name or student ID.' });
+    const suppliedName = studentName.trim().toLowerCase();
+    const storedName = String(student.name || '').trim().toLowerCase();
+    if (suppliedName !== storedName) {
+      return res.status(403).json({ error: 'Invalid name or student ID.' });
+    }
+    if (student.loginCount >= 10) {
+      return res.status(403).json({ error: 'Maximum view limit (10) reached for this period. Please contact administration.' });
+    }
+
+    student = await students.incrementLoginCount(student._id);
+    if (!student) return res.status(404).json({ error: 'Student not found' });
+    if (student.sponsorId) {
+      const sponsorSettings = await settings.get(student.sponsorId);
+      if (sponsorSettings && sponsorSettings.schoolName) student.schoolName = sponsorSettings.schoolName;
+    }
+
+    const [attendanceRecords, announcementRecords] = await Promise.all([
+      attendance.listForStudent(student._id, { limit: 365 }),
+      announcements.listForStudent(student)
+    ]);
+    // Do not expose staff email addresses or ownership metadata to students.
+    const studentAttendance = attendanceRecords.map(record => ({
+      studentId: record.studentId,
+      date: record.date,
+      status: record.status,
+      note: record.note,
+      updatedAt: record.updatedAt
+    }));
+    const studentAnnouncements = announcementRecords.map(record => ({
+      _id: record._id,
+      className: record.className,
+      title: record.title,
+      body: record.body,
+      createdAt: record.createdAt
+    }));
+    res.json({ student, attendance: studentAttendance, announcements: studentAnnouncements });
+  } catch (error) {
+    console.error('Student portal error:', error);
+    res.status(500).json({ error: 'Unable to load the student portal.' });
   }
 });
 
@@ -368,6 +458,131 @@ async function proxyFileRoute(req, res, pathname) {
 app.post('/api/upload', (req, res) => proxyFileRoute(req, res, '/api/upload'));
 app.get('/api/files/:filename', (req, res) => proxyFileRoute(req, res, `/api/files/${encodeURIComponent(req.params.filename)}`));
 app.head('/api/files/:filename', (req, res) => proxyFileRoute(req, res, `/api/files/${encodeURIComponent(req.params.filename)}`));
+
+// --- Attendance and class announcements ---
+app.get('/api/attendance', verifyToken, async (req, res) => {
+  try {
+    const superAdmin = isSuperAdmin(req.user);
+    const query = { ...req.query };
+    if (query.studentId) {
+      const student = await getAccessibleStudent(req.user, String(query.studentId));
+      if (!student) return res.status(404).json({ error: 'Student not found' });
+    } else if (!superAdmin) {
+      // Never honor a sponsor query supplied by an instructor.
+      query.sponsorId = req.user.uid;
+    }
+    const records = await attendance.list(query);
+    res.json({ attendance: records, summary: summarizeAttendance(records) });
+  } catch (error) {
+    handleFeatureError(res, error, 'Failed to fetch attendance.');
+  }
+});
+
+app.put('/api/attendance/:studentId', verifyToken, async (req, res) => {
+  try {
+    const student = await getAccessibleStudent(req.user, req.params.studentId);
+    if (!student) return res.status(404).json({ error: 'Student not found' });
+    const record = await attendance.upsert(student._id, req.body || {}, {
+      markedBy: req.user.uid,
+      markedByEmail: req.user.email || null
+    });
+    await logClassroomAction(
+      req,
+      'MARK_ATTENDANCE',
+      `Marked ${student.name} attendance as ${record.status} for ${record.date}`,
+      student
+    );
+    res.json({ success: true, data: record });
+  } catch (error) {
+    handleFeatureError(res, error, 'Failed to save attendance.');
+  }
+});
+
+app.get('/api/announcements', verifyToken, async (req, res) => {
+  try {
+    const query = { ...req.query };
+    if (!isSuperAdmin(req.user)) query.sponsorId = req.user.uid;
+    const records = await announcements.list(query);
+    res.json({ announcements: records });
+  } catch (error) {
+    handleFeatureError(res, error, 'Failed to fetch announcements.');
+  }
+});
+
+app.post('/api/announcements', verifyToken, async (req, res) => {
+  try {
+    const body = req.body || {};
+    const superAdmin = isSuperAdmin(req.user);
+    const sponsorId = body.sponsorId || req.user.uid;
+    if (!superAdmin && sponsorId !== req.user.uid) {
+      return res.status(403).json({ error: 'Instructors can only post announcements for their own students.' });
+    }
+    if (superAdmin && !body.sponsorId) {
+      return res.status(400).json({ error: 'Select an instructor for this announcement.' });
+    }
+    if (superAdmin) {
+      try {
+        await auth.getUser(sponsorId);
+      } catch (error) {
+        return res.status(400).json({ error: 'The selected instructor does not exist.' });
+      }
+    }
+    const record = await announcements.create({ ...body, sponsorId }, {
+      createdBy: req.user.uid,
+      createdByEmail: req.user.email || null
+    });
+    await logClassroomAction(
+      req,
+      'CREATE_ANNOUNCEMENT',
+      `Created announcement "${record.title}" for sponsor ${record.sponsorId}`
+    );
+    res.status(201).json({ success: true, data: record });
+  } catch (error) {
+    handleFeatureError(res, error, 'Failed to create announcement.');
+  }
+});
+
+app.put('/api/announcements/:id', verifyToken, async (req, res) => {
+  try {
+    const body = req.body || {};
+    const superAdmin = isSuperAdmin(req.user);
+    const existing = await announcements.get(req.params.id);
+    if (!existing) return res.status(404).json({ error: 'Announcement not found' });
+    if (!superAdmin && existing.sponsorId !== req.user.uid) {
+      return res.status(404).json({ error: 'Announcement not found' });
+    }
+    if (body.sponsorId !== undefined && body.sponsorId !== existing.sponsorId) {
+      return res.status(403).json({ error: 'Announcement ownership cannot be changed here.' });
+    }
+    const record = await announcements.update(req.params.id, body, {
+      sponsorId: superAdmin ? null : req.user.uid
+    });
+    if (!record) return res.status(404).json({ error: 'Announcement not found' });
+    await logClassroomAction(req, 'UPDATE_ANNOUNCEMENT', `Updated announcement "${record.title}"`);
+    res.json({ success: true, data: record });
+  } catch (error) {
+    handleFeatureError(res, error, 'Failed to update announcement.');
+  }
+});
+
+app.delete('/api/announcements/:id', verifyToken, async (req, res) => {
+  try {
+    const superAdmin = isSuperAdmin(req.user);
+    const existing = await announcements.get(req.params.id);
+    if (!existing) return res.status(404).json({ error: 'Announcement not found' });
+    if (!superAdmin && existing.sponsorId !== req.user.uid) {
+      return res.status(404).json({ error: 'Announcement not found' });
+    }
+    const record = await announcements.remove(req.params.id, {
+      sponsorId: superAdmin ? null : req.user.uid
+    });
+    if (!record) return res.status(404).json({ error: 'Announcement not found' });
+    await logClassroomAction(req, 'DELETE_ANNOUNCEMENT', `Deleted announcement "${record.title}"`);
+    res.json({ success: true });
+  } catch (error) {
+    handleFeatureError(res, error, 'Failed to delete announcement.');
+  }
+});
 
 // --- Super Admin / Logging Endpoints ---
 app.get('/api/auth/is-superadmin', verifyToken, (req, res) => {
