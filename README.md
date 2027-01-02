@@ -11,6 +11,7 @@ The portal uses an Express API running inside a Cloudflare Worker, **Cloudflare 
 - `database.js` uses the direct `DB` D1 binding in the Worker. Local Express uses the authenticated `/__internal/d1/*` HTTP proxy when `D1_PROXY_URL` and `D1_PROXY_SECRET` are configured.
 - `firebase-auth.js` lazily initializes Firebase Admin on the first authentication operation. Missing or invalid credentials fail closed instead of preventing the Worker from starting.
 - `mailer.js` uses Nodemailer/Gmail for local Node. Workers require an HTTP email provider through `EMAIL_API_URL`; SMTP is not constructed in the Worker.
+- `notifications.js` builds and delivers best-effort parent/guardian emails through the injected mailer. Contact lookup or provider failures are counted without undoing the underlying school update.
 - `backup.js` implements the weekly backup email. The Worker scheduled handler runs it on `0 0 * * SUN` (Sunday at 00:00 UTC). Local Node uses `0 0 * * 0`, where weekday `0` also means Sunday.
 - `worker-public/` is the only static-assets directory uploaded by Wrangler. It contains the frontend files used by both local Express and the Worker. The older `public/` directory is not used by this Worker configuration and its copies can differ from the root frontend files. When you edit a root frontend file, also update its `worker-public/` copy.
 
@@ -23,9 +24,23 @@ Migration `migrations/0002_attendance_announcements.sql` adds:
 
 Instructors can read and mark attendance only for their own students and manage announcements only for their own group. Superadmins can manage attendance and announcements across groups. Student deletion retains the existing student-management behavior and cascades attendance records. Permanent instructor deletion still leaves student records in D1 for a separate superadmin transfer.
 
-The instructor and superadmin dashboards include an **Attendance & Announcements** manager. The student report includes a read-only attendance summary/history and matching class announcements. The existing student portal still uses a name and student ID rather than student accounts; the new portal endpoint verifies both values on the server before returning classroom data. This does not resolve the older public student-lookup security warning above.
+The instructor and superadmin dashboards include a **Classroom & Notifications** manager. The student report includes a read-only attendance summary/history and matching class announcements. The existing student portal still uses a name and student ID rather than student accounts; the new portal endpoint verifies both values on the server before returning classroom data. This does not resolve the older public student-lookup security warning above.
 
 The main API routes are `GET /api/attendance`, `PUT /api/attendance/:studentId`, `GET|POST /api/announcements`, and `PUT|DELETE /api/announcements/:id`. The student portal uses `POST /api/student/portal` with `{ "id": "...", "name": "..." }`.
+
+## Parent/guardian email notifications
+
+Migration `migrations/0003_parent_guardian_notifications.sql` adds staff-managed `parent_guardians` contacts. Each contact belongs to one student and has a name, normalized email address, and optional relationship. The table enforces one contact per student/email pair and cascades when its student is deleted.
+
+Instructors can add, edit, list, and delete contacts only for their own students; superadmins can manage contacts across students. The staff classroom manager exposes these controls beside the attendance and announcement tools. There are no parent accounts or parent login routes, and contact details are not included in the student portal response.
+
+The existing mailer sends best-effort emails for:
+
+- actual attendance changes (including note changes);
+- announcement creation and editing, targeting the matching instructor group and class, with duplicate recipient addresses suppressed;
+- grade and report-card field changes, without changing archive, promotion, transfer, or instructor grade-permission rules.
+
+API responses include a `notifications` result with `sent`, `failed`, and `triggered` counts. A provider failure does not roll back the attendance, announcement, or student update. Contact routes are `GET|POST /api/students/:studentId/guardians` and `PUT|DELETE /api/guardians/:id`.
 
 Apply the new migration locally before testing these features, and apply it to the remote D1 database only when you are ready to deploy:
 
@@ -68,7 +83,7 @@ Set these values in Cloudflare Worker settings, or with `npx wrangler secret put
 | `FIREBASE_SERVICE_ACCOUNT` | Complete Firebase service-account JSON (secret), used for Admin token/user operations. |
 | `SUPER_ADMIN_EMAILS` | Comma-separated verified administrator emails. At least one recipient is required for scheduled backups. |
 | `FIREBASE_API_KEY`, `FIREBASE_AUTH_DOMAIN`, `FIREBASE_PROJECT_ID`, `FIREBASE_STORAGE_BUCKET`, `FIREBASE_MESSAGING_SENDER_ID`, `FIREBASE_APP_ID` | Firebase web app configuration served publicly by `/api/config/firebase`; these are not secrets. |
-| `EMAIL_API_URL` | HTTP email-provider endpoint required for password-reset and backup email in the Worker. |
+| `EMAIL_API_URL` | HTTP email-provider endpoint required for password-reset, parent/guardian notification, and backup email in the Worker. |
 | `EMAIL_API_KEY` | Optional bearer token for that HTTP email provider. |
 | `EMAIL_FROM` | Optional sender address; otherwise `EMAIL_USER` is used as a fallback. |
 | `EMAIL_USER`, `EMAIL_PASS` | Local Node Gmail account and app password. Do not use a regular Gmail password. |

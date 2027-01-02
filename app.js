@@ -3,13 +3,15 @@
 const express = require('express');
 const cors = require('cors');
 const path = require('path');
+const { createNotificationService } = require('./notifications');
 
 function createApp({ env, database, auth, mailer, publicDirectory = null }) {
   if (!env || !database || !auth || !mailer) {
     throw new Error('createApp requires env, database, auth, and mailer.');
   }
 
-  const { students, settings, logs, attendance, announcements, createBackup, restoreBackup } = database;
+  const { students, settings, logs, attendance, announcements, parentGuardians, createBackup, restoreBackup } = database;
+  const notificationService = createNotificationService({ database, mailer, env });
   const SUPER_ADMINS = env.SUPER_ADMIN_EMAILS
     ? env.SUPER_ADMIN_EMAILS.split(',').map(email => email.trim().toLowerCase()).filter(Boolean)
     : [];
@@ -34,6 +36,14 @@ function createApp({ env, database, auth, mailer, publicDirectory = null }) {
     if (!student) return null;
     if (!isSuperAdmin(user) && student.sponsorId !== user.uid) return null;
     return student;
+  };
+
+  const getAccessibleGuardian = async (user, guardianId) => {
+    if (!parentGuardians) return null;
+    const guardian = await parentGuardians.get(guardianId);
+    if (!guardian) return null;
+    const student = await getAccessibleStudent(user, guardian.studentId);
+    return student ? { guardian, student } : null;
   };
 
   const handleFeatureError = (res, error, fallback) => {
@@ -297,6 +307,11 @@ app.put('/api/students/:id', verifyToken, async (req, res) => {
 
     const gradesChanged = req.body.grades !== undefined &&
       !gradesEqual(req.body.grades, existingStudent.grades);
+    const reportCardFields = ['name', 'className', 'rollNumber', 'schoolName', 'academicYear', 'principalComment'];
+    const reportCardChanged = gradesChanged || reportCardFields.some(field =>
+      req.body[field] !== undefined &&
+      JSON.stringify(comparable(req.body[field] ?? null)) !== JSON.stringify(comparable(existingStudent[field] ?? null))
+    );
     if (!superAdmin && existingStudent.grades?.length && gradesChanged) {
       return res.status(403).json({ success: false, message: 'Instructors cannot change grades after initial entry.' });
     }
@@ -355,7 +370,15 @@ app.put('/api/students/:id', verifyToken, async (req, res) => {
       });
     }
 
-    res.json({ success: true, message: 'Student data updated successfully', data: updatedStudent });
+    const notifications = reportCardChanged
+      ? await notificationService.reportCard(updatedStudent)
+      : { sent: 0, failed: 0, triggered: false };
+    res.json({
+      success: true,
+      message: 'Student data updated successfully',
+      data: updatedStudent,
+      notifications
+    });
   } catch (error) {
     console.error('Update student error:', error);
     res.status(500).json({ success: false, message: 'Failed to update student.', error: error.message });
@@ -384,6 +407,85 @@ app.delete('/api/students/:id', verifyToken, async (req, res) => {
   } catch (error) {
     console.error('Delete student error:', error);
     res.status(500).json({ success: false, message: 'Failed to delete student.', error: error.message });
+  }
+});
+
+// Staff-managed parent/guardian contacts. These routes never create parent
+// accounts and are never included in the public student portal response.
+app.get('/api/students/:studentId/guardians', verifyToken, async (req, res) => {
+  try {
+    const student = await getAccessibleStudent(req.user, req.params.studentId);
+    if (!student) return res.status(404).json({ error: 'Student not found' });
+    const guardians = await parentGuardians.listForStudent(student._id);
+    res.json({ guardians });
+  } catch (error) {
+    handleFeatureError(res, error, 'Failed to fetch parent/guardian contacts.');
+  }
+});
+
+app.post('/api/students/:studentId/guardians', verifyToken, async (req, res) => {
+  try {
+    const student = await getAccessibleStudent(req.user, req.params.studentId);
+    if (!student) return res.status(404).json({ error: 'Student not found' });
+    const guardian = await parentGuardians.create({
+      ...(req.body || {}),
+      studentId: student._id
+    });
+    await logClassroomAction(
+      req,
+      'ADD_PARENT_GUARDIAN',
+      `Added parent/guardian contact ${guardian.name} for ${student.name}`,
+      student
+    );
+    res.status(201).json({ success: true, data: guardian });
+  } catch (error) {
+    if (error.message && error.message.includes('UNIQUE constraint')) {
+      return res.status(409).json({ error: 'This email is already registered for the student.' });
+    }
+    handleFeatureError(res, error, 'Failed to add parent/guardian contact.');
+  }
+});
+
+app.put('/api/guardians/:id', verifyToken, async (req, res) => {
+  try {
+    const access = await getAccessibleGuardian(req.user, req.params.id);
+    if (!access) return res.status(404).json({ error: 'Parent/guardian contact not found' });
+    const guardian = await parentGuardians.update(req.params.id, {
+      name: req.body?.name,
+      email: req.body?.email,
+      relationship: req.body?.relationship
+    });
+    if (!guardian) return res.status(404).json({ error: 'Parent/guardian contact not found' });
+    await logClassroomAction(
+      req,
+      'UPDATE_PARENT_GUARDIAN',
+      `Updated parent/guardian contact ${guardian.name} for ${access.student.name}`,
+      access.student
+    );
+    res.json({ success: true, data: guardian });
+  } catch (error) {
+    if (error.message && error.message.includes('UNIQUE constraint')) {
+      return res.status(409).json({ error: 'This email is already registered for the student.' });
+    }
+    handleFeatureError(res, error, 'Failed to update parent/guardian contact.');
+  }
+});
+
+app.delete('/api/guardians/:id', verifyToken, async (req, res) => {
+  try {
+    const access = await getAccessibleGuardian(req.user, req.params.id);
+    if (!access) return res.status(404).json({ error: 'Parent/guardian contact not found' });
+    const guardian = await parentGuardians.remove(req.params.id);
+    if (!guardian) return res.status(404).json({ error: 'Parent/guardian contact not found' });
+    await logClassroomAction(
+      req,
+      'DELETE_PARENT_GUARDIAN',
+      `Deleted parent/guardian contact ${guardian.name} for ${access.student.name}`,
+      access.student
+    );
+    res.json({ success: true });
+  } catch (error) {
+    handleFeatureError(res, error, 'Failed to delete parent/guardian contact.');
   }
 });
 
@@ -482,17 +584,25 @@ app.put('/api/attendance/:studentId', verifyToken, async (req, res) => {
   try {
     const student = await getAccessibleStudent(req.user, req.params.studentId);
     if (!student) return res.status(404).json({ error: 'Student not found' });
+    const previousRecord = typeof attendance.get === 'function'
+      ? await attendance.get(student._id, req.body?.date)
+      : null;
     const record = await attendance.upsert(student._id, req.body || {}, {
       markedBy: req.user.uid,
       markedByEmail: req.user.email || null
     });
+    const attendanceChanged = !previousRecord || previousRecord.date !== record.date ||
+      previousRecord.status !== record.status || previousRecord.note !== record.note;
     await logClassroomAction(
       req,
       'MARK_ATTENDANCE',
       `Marked ${student.name} attendance as ${record.status} for ${record.date}`,
       student
     );
-    res.json({ success: true, data: record });
+    const notifications = attendanceChanged
+      ? await notificationService.attendance(student, record)
+      : { sent: 0, failed: 0, triggered: false };
+    res.json({ success: true, data: record, notifications });
   } catch (error) {
     handleFeatureError(res, error, 'Failed to save attendance.');
   }
@@ -536,7 +646,8 @@ app.post('/api/announcements', verifyToken, async (req, res) => {
       'CREATE_ANNOUNCEMENT',
       `Created announcement "${record.title}" for sponsor ${record.sponsorId}`
     );
-    res.status(201).json({ success: true, data: record });
+    const notifications = await notificationService.announcement(record, 'published');
+    res.status(201).json({ success: true, data: record, notifications });
   } catch (error) {
     handleFeatureError(res, error, 'Failed to create announcement.');
   }
@@ -559,7 +670,12 @@ app.put('/api/announcements/:id', verifyToken, async (req, res) => {
     });
     if (!record) return res.status(404).json({ error: 'Announcement not found' });
     await logClassroomAction(req, 'UPDATE_ANNOUNCEMENT', `Updated announcement "${record.title}"`);
-    res.json({ success: true, data: record });
+    const announcementChanged = existing.className !== record.className ||
+      existing.title !== record.title || existing.body !== record.body;
+    const notifications = announcementChanged
+      ? await notificationService.announcement(record, 'updated')
+      : { sent: 0, failed: 0, triggered: false };
+    res.json({ success: true, data: record, notifications });
   } catch (error) {
     handleFeatureError(res, error, 'Failed to update announcement.');
   }
