@@ -990,20 +990,150 @@ class AnnouncementRepository {
   }
 }
 
+function parentGuardianFromRow(row) {
+  if (!row) return null;
+  return {
+    _id: row.id,
+    studentId: row.student_id,
+    name: row.name,
+    email: row.email,
+    relationship: row.relationship ?? null,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at
+  };
+}
+
+function cleanParentGuardian(input = {}, existing = null) {
+  const value = (key, fallback = null) => {
+    if (input[key] !== undefined) return input[key];
+    return existing ? existing[key] : fallback;
+  };
+  const contact = {
+    studentId: value('studentId'),
+    name: value('name'),
+    email: value('email'),
+    relationship: value('relationship')
+  };
+  if (typeof contact.studentId !== 'string' || !contact.studentId.trim()) {
+    throw featureValidationError('A student is required for each parent/guardian contact.');
+  }
+  if (typeof contact.name !== 'string' || !contact.name.trim()) {
+    throw featureValidationError('Parent/guardian name is required.');
+  }
+  if (typeof contact.email !== 'string') {
+    throw featureValidationError('A valid parent/guardian email is required.');
+  }
+  contact.studentId = contact.studentId.trim();
+  contact.name = contact.name.trim();
+  contact.email = contact.email.trim().toLowerCase();
+  if (contact.relationship === '') contact.relationship = null;
+  validateFeatureString(contact.studentId, 'parentGuardian.studentId', 255);
+  validateFeatureString(contact.name, 'parentGuardian.name', 100);
+  validateFeatureString(contact.email, 'parentGuardian.email', 254);
+  validateFeatureString(contact.relationship, 'parentGuardian.relationship', 80);
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(contact.email)) {
+    throw featureValidationError('A valid parent/guardian email is required.');
+  }
+  return contact;
+}
+
+class ParentGuardianRepository {
+  constructor(client) {
+    this.client = client;
+  }
+
+  async get(id) {
+    return parentGuardianFromRow(await this.client.first(
+      'SELECT * FROM parent_guardians WHERE id = ?', [id]
+    ));
+  }
+
+  async listForStudent(studentId) {
+    const rows = await this.client.all(
+      `SELECT * FROM parent_guardians WHERE student_id = ?
+       ORDER BY name COLLATE NOCASE ASC, email COLLATE NOCASE ASC`,
+      [studentId]
+    );
+    return rows.map(parentGuardianFromRow);
+  }
+
+  async create(input) {
+    const contact = cleanParentGuardian(input);
+    const timestamp = now();
+    const rows = await this.client.all(
+      `INSERT INTO parent_guardians (student_id, name, email, relationship, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?) RETURNING *`,
+      [contact.studentId, contact.name, contact.email, contact.relationship, timestamp, timestamp]
+    );
+    return parentGuardianFromRow(rows[0]);
+  }
+
+  async update(id, input) {
+    const existing = await this.get(id);
+    if (!existing) return null;
+    // A contact always remains attached to its original student.
+    const contact = cleanParentGuardian({ ...input, studentId: existing.studentId }, existing);
+    const timestamp = now();
+    const result = await this.client.run(
+      `UPDATE parent_guardians SET name = ?, email = ?, relationship = ?, updated_at = ?
+       WHERE id = ?`,
+      [contact.name, contact.email, contact.relationship, timestamp, id]
+    );
+    if (result.meta && Number(result.meta.changes || 0) === 0) return null;
+    return this.get(id);
+  }
+
+  async remove(id) {
+    const existing = await this.get(id);
+    if (!existing) return null;
+    const result = await this.client.run('DELETE FROM parent_guardians WHERE id = ?', [id]);
+    if (result.meta && Number(result.meta.changes || 0) === 0) return null;
+    return existing;
+  }
+
+  restoreStatements(records) {
+    return records.map(record => {
+      const contact = cleanParentGuardian({
+        ...record,
+        studentId: record.studentId ?? record.student_id
+      });
+      const createdAt = asDate(record.createdAt ?? record.created_at, now());
+      const updatedAt = asDate(record.updatedAt ?? record.updated_at, createdAt);
+      return {
+        sql: `INSERT INTO parent_guardians (id, student_id, name, email, relationship, created_at, updated_at)
+          VALUES (?, ?, ?, ?, ?, ?, ?)
+          ON CONFLICT(student_id, email) DO UPDATE SET name = excluded.name,
+          relationship = excluded.relationship, updated_at = excluded.updated_at`,
+        params: [
+          record._id ?? record.id ?? null,
+          contact.studentId,
+          contact.name,
+          contact.email,
+          contact.relationship,
+          createdAt,
+          updatedAt
+        ]
+      };
+    });
+  }
+}
+
 const db = new D1Client();
 const students = new StudentRepository(db);
 const settings = new SettingsRepository(db);
 const logs = new LogRepository(db);
 const attendance = new AttendanceRepository(db);
 const announcements = new AnnouncementRepository(db);
+const parentGuardians = new ParentGuardianRepository(db);
 
 async function createBackup(client = db) {
-  const [studentRows, settingRows, logRows, attendanceRows, announcementRows] = await Promise.all([
+  const [studentRows, settingRows, logRows, attendanceRows, announcementRows, parentGuardianRows] = await Promise.all([
     client.all('SELECT * FROM students ORDER BY created_at ASC, id ASC'),
     client.all('SELECT * FROM settings ORDER BY sponsor_id ASC'),
     client.all('SELECT * FROM logs ORDER BY timestamp ASC, id ASC'),
     client.all('SELECT * FROM attendance ORDER BY attendance_date ASC, id ASC'),
-    client.all('SELECT * FROM announcements ORDER BY created_at ASC, id ASC')
+    client.all('SELECT * FROM announcements ORDER BY created_at ASC, id ASC'),
+    client.all('SELECT * FROM parent_guardians ORDER BY student_id ASC, id ASC')
   ]);
   return {
     timestamp: now(),
@@ -1013,7 +1143,8 @@ async function createBackup(client = db) {
       settings: settingRows.map(settingsFromRow),
       logs: logRows.map(logFromRow),
       attendance: attendanceRows.map(attendanceFromRow),
-      announcements: announcementRows.map(announcementFromRow)
+      announcements: announcementRows.map(announcementFromRow),
+      parentGuardians: parentGuardianRows.map(parentGuardianFromRow)
     }
   };
 }
@@ -1022,7 +1153,7 @@ async function restoreBackup(data, client = db) {
   if (!data || !Array.isArray(data.students)) {
     throw new Error('Invalid backup file format: data.students must be an array.');
   }
-  for (const field of ['settings', 'attendance', 'announcements']) {
+  for (const field of ['settings', 'attendance', 'announcements', 'parentGuardians']) {
     if (data[field] !== undefined && !Array.isArray(data[field])) {
       throw new Error(`Invalid backup file format: data.${field} must be an array.`);
     }
@@ -1033,6 +1164,7 @@ async function restoreBackup(data, client = db) {
   const statements = [
     ...new StudentRepository(client).restoreStatements(data.students),
     ...new SettingsRepository(client).restoreStatements(data.settings || []),
+    ...new ParentGuardianRepository(client).restoreStatements(data.parentGuardians || []),
     ...new AttendanceRepository(client).restoreStatements(data.attendance || []),
     ...new AnnouncementRepository(client).restoreStatements(data.announcements || [])
   ];
@@ -1044,7 +1176,8 @@ async function restoreBackup(data, client = db) {
     students: data.students.length,
     settings: (data.settings || []).length,
     attendance: (data.attendance || []).length,
-    announcements: (data.announcements || []).length
+    announcements: (data.announcements || []).length,
+    parentGuardians: (data.parentGuardians || []).length
   };
 }
 
@@ -1057,6 +1190,7 @@ function createDatabase(env = process.env) {
     logs: new LogRepository(client),
     attendance: new AttendanceRepository(client),
     announcements: new AnnouncementRepository(client),
+    parentGuardians: new ParentGuardianRepository(client),
     createBackup: () => createBackup(client),
     restoreBackup: data => restoreBackup(data, client)
   };
@@ -1071,6 +1205,7 @@ module.exports = {
   logs,
   attendance,
   announcements,
+  parentGuardians,
   createBackup,
   restoreBackup,
   studentFromRow,
@@ -1078,6 +1213,9 @@ module.exports = {
   logFromRow,
   attendanceFromRow,
   announcementFromRow,
+  parentGuardianFromRow,
+  cleanParentGuardian,
+  ParentGuardianRepository,
   cleanStudent,
   cleanSettings,
   cleanAttendance,

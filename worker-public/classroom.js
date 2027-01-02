@@ -20,16 +20,7 @@
     };
 
     function renderStudent(payload = {}) {
-        const report = byId('report-section');
-        if (!report) return;
-        let section = byId('student-classroom-section');
-        if (!section) {
-            section = document.createElement('section');
-            section.id = 'student-classroom-section';
-            section.className = 'mb-8 border border-gray-100 rounded-xl overflow-hidden';
-            const actions = report.querySelector('.flex.justify-between.items-center.pt-6');
-            report.insertBefore(section, actions && actions.parentNode === report ? actions : null);
-        }
+        clearStudent();
 
         const attendance = Array.isArray(payload.attendance) ? payload.attendance : [];
         const announcements = Array.isArray(payload.announcements) ? payload.announcements : [];
@@ -53,40 +44,72 @@
                 <p class="text-xs text-gray-500 mt-2">${escapeHtml(record.createdAt || '')}</p>
             </article>`).join('');
 
-        section.innerHTML = `
-            <div class="bg-gray-50 border-b border-gray-200 px-4 py-4">
-                <h3 class="text-lg font-bold text-gray-800 flex items-center gap-2">
-                    <i class="fa-solid fa-chalkboard-user text-indigo-600"></i> Attendance &amp; Announcements
-                </h3>
-                <p class="text-sm text-gray-500 mt-1">Your latest attendance and class updates.</p>
-            </div>
-            <div class="p-4 sm:p-6">
-                <div class="grid grid-cols-2 sm:grid-cols-4 gap-3 mb-5">
-                    ${Object.keys(counts).map(status => `
-                        <div class="bg-white border border-gray-200 rounded-lg p-3 text-center">
-                            <div class="text-xs uppercase tracking-wide text-gray-500">${escapeHtml(statusLabel(status))}</div>
-                            <div class="text-xl font-bold text-gray-800">${counts[status]}</div>
-                        </div>`).join('')}
+        const modal = document.createElement('div');
+        modal.id = 'student-classroom-modal';
+        modal.className = 'no-print fixed inset-0 bg-gray-900/60 z-[70] overflow-y-auto p-4 fade-in flex items-start justify-center';
+        modal.setAttribute('role', 'alertdialog');
+        modal.setAttribute('aria-modal', 'true');
+        modal.setAttribute('aria-labelledby', 'student-classroom-title');
+        modal.setAttribute('aria-describedby', 'student-classroom-description');
+        modal.innerHTML = `
+            <div class="relative w-full max-w-3xl my-4 bg-white rounded-2xl shadow-2xl p-4 sm:p-6">
+                <div class="flex justify-between items-start gap-4 border-b border-gray-200 pb-4">
+                    <div>
+                        <h2 id="student-classroom-title" class="text-xl font-bold text-gray-900 flex items-center gap-2">
+                            <i class="fa-solid fa-chalkboard-user text-indigo-600"></i> Attendance &amp; Announcements
+                        </h2>
+                        <p id="student-classroom-description" class="text-sm text-gray-500 mt-1">Your latest attendance and class updates.</p>
+                    </div>
+                    <button type="button" data-student-classroom-close class="text-gray-400 hover:text-gray-700 text-2xl leading-none cursor-pointer" aria-label="Close attendance and announcements">×</button>
                 </div>
-                <h4 class="font-bold text-gray-800 mb-3">Attendance history</h4>
-                <div class="overflow-x-auto border border-gray-200 rounded-lg mb-6">
-                    <table class="min-w-full divide-y divide-gray-200">
-                        <thead class="bg-gray-50"><tr>
-                            <th class="px-4 py-2 text-left text-xs font-bold text-gray-500 uppercase">Date</th>
-                            <th class="px-4 py-2 text-left text-xs font-bold text-gray-500 uppercase">Status</th>
-                            <th class="px-4 py-2 text-left text-xs font-bold text-gray-500 uppercase">Note</th>
-                        </tr></thead>
-                        <tbody>${attendanceRows || '<tr><td colspan="3" class="px-4 py-5 text-center text-sm text-gray-500">No attendance recorded yet.</td></tr>'}</tbody>
-                    </table>
+                <div class="mt-4">
+                    <div class="grid grid-cols-2 sm:grid-cols-4 gap-3 mb-5">
+                        ${Object.keys(counts).map(status => `
+                            <div class="bg-white border border-gray-200 rounded-lg p-3 text-center">
+                                <div class="text-xs uppercase tracking-wide text-gray-500">${escapeHtml(statusLabel(status))}</div>
+                                <div class="text-xl font-bold text-gray-800">${counts[status]}</div>
+                            </div>`).join('')}
+                    </div>
+                    <h3 class="font-bold text-gray-800 mb-3">Attendance history</h3>
+                    <div class="overflow-x-auto border border-gray-200 rounded-lg mb-6">
+                        <table class="min-w-full divide-y divide-gray-200">
+                            <thead class="bg-gray-50"><tr>
+                                <th class="px-4 py-2 text-left text-xs font-bold text-gray-500 uppercase">Date</th>
+                                <th class="px-4 py-2 text-left text-xs font-bold text-gray-500 uppercase">Status</th>
+                                <th class="px-4 py-2 text-left text-xs font-bold text-gray-500 uppercase">Note</th>
+                            </tr></thead>
+                            <tbody>${attendanceRows || '<tr><td colspan="3" class="px-4 py-5 text-center text-sm text-gray-500">No attendance recorded yet.</td></tr>'}</tbody>
+                        </table>
+                    </div>
+                    <h3 class="font-bold text-gray-800 mb-3">Class announcements</h3>
+                    <div class="space-y-3">${announcementCards || '<p class="text-sm text-gray-500">No class announcements yet.</p>'}</div>
                 </div>
-                <h4 class="font-bold text-gray-800 mb-3">Class announcements</h4>
-                <div class="space-y-3">${announcementCards || '<p class="text-sm text-gray-500">No class announcements yet.</p>'}</div>
+                <div class="mt-5 flex justify-end">
+                    <button type="button" data-student-classroom-close class="bg-indigo-600 hover:bg-indigo-700 text-white rounded-lg px-5 py-2 font-medium cursor-pointer">Close</button>
+                </div>
             </div>`;
+        document.body.appendChild(modal);
+
+        const closeModal = () => modal.remove();
+        modal.querySelectorAll('[data-student-classroom-close]').forEach(button => {
+            button.addEventListener('click', closeModal);
+        });
+        modal.addEventListener('click', event => {
+            if (event.target === modal) closeModal();
+        });
+        modal.addEventListener('keydown', event => {
+            if (event.key === 'Escape') closeModal();
+        });
+        const closeButton = modal.querySelector('[data-student-classroom-close]');
+        if (closeButton) closeButton.focus();
     }
 
     function clearStudent() {
-        const section = byId('student-classroom-section');
-        if (section) section.remove();
+        const modal = byId('student-classroom-modal');
+        if (modal) modal.remove();
+        // Remove the old embedded section if an older page instance is reused.
+        const legacySection = byId('student-classroom-section');
+        if (legacySection) legacySection.remove();
     }
 
     // The student report does not use Firebase. Its data comes from the
@@ -104,6 +127,9 @@
             instructors: [],
             attendance: [],
             announcements: [],
+            guardians: [],
+            editingGuardianId: null,
+            guardianRequest: 0,
             isSuperAdmin: superadminPage,
             user: null
         };
@@ -141,8 +167,8 @@
                 <div class="relative w-full max-w-6xl my-4 bg-white rounded-2xl shadow-2xl p-4 sm:p-6">
                     <div class="flex justify-between items-start gap-4 border-b border-gray-200 pb-4 mb-4">
                         <div>
-                            <h2 class="text-xl font-bold text-gray-900">Attendance &amp; Announcements</h2>
-                            <p class="text-sm text-gray-500 mt-1">Manage your students’ classroom records and class updates.</p>
+                            <h2 class="text-xl font-bold text-gray-900">Classroom &amp; Parent Notifications</h2>
+                            <p class="text-sm text-gray-500 mt-1">Manage classroom records, class updates, and staff-managed parent/guardian email contacts.</p>
                         </div>
                         <button type="button" data-classroom-close class="text-gray-400 hover:text-gray-700 text-2xl leading-none cursor-pointer" aria-label="Close classroom manager">×</button>
                     </div>
@@ -190,6 +216,31 @@
                             <div id="classroom-announcement-list" class="space-y-3 mt-5"></div>
                         </section>
                     </div>
+                    <section class="border border-gray-200 rounded-xl p-4 mt-6" aria-labelledby="classroom-guardians-title">
+                        <div class="flex flex-wrap justify-between items-start gap-2 mb-4">
+                            <div>
+                                <h3 id="classroom-guardians-title" class="text-lg font-bold text-gray-800"><i class="fa-solid fa-envelope text-indigo-600 mr-2"></i>Parent &amp; guardian email contacts</h3>
+                                <p class="text-sm text-gray-500 mt-1">Staff manage these contacts. Emails are sent for attendance changes, announcement updates, and report-card changes. No parent account is required.</p>
+                            </div>
+                            <span id="classroom-guardian-student" class="text-sm font-medium text-indigo-700"></span>
+                        </div>
+                        <div class="grid grid-cols-1 md:grid-cols-3 gap-3 mb-3">
+                            <label class="block text-sm font-medium text-gray-700" for="classroom-guardian-name">Name
+                                <input id="classroom-guardian-name" maxlength="100" class="mt-1 w-full border border-gray-300 rounded-lg px-3 py-2 bg-white" placeholder="Parent or guardian name">
+                            </label>
+                            <label class="block text-sm font-medium text-gray-700" for="classroom-guardian-email">Email
+                                <input type="email" id="classroom-guardian-email" maxlength="254" class="mt-1 w-full border border-gray-300 rounded-lg px-3 py-2 bg-white" placeholder="parent@example.com">
+                            </label>
+                            <label class="block text-sm font-medium text-gray-700" for="classroom-guardian-relationship">Relationship (optional)
+                                <input id="classroom-guardian-relationship" maxlength="80" class="mt-1 w-full border border-gray-300 rounded-lg px-3 py-2 bg-white" placeholder="e.g. Mother">
+                            </label>
+                        </div>
+                        <div class="flex flex-wrap gap-2 mb-4">
+                            <button type="button" id="classroom-guardian-save" class="bg-indigo-600 hover:bg-indigo-700 text-white rounded-lg px-4 py-2 font-medium cursor-pointer">Add contact</button>
+                            <button type="button" id="classroom-guardian-cancel" class="hidden border border-gray-300 rounded-lg px-4 py-2 text-gray-700 cursor-pointer">Cancel edit</button>
+                        </div>
+                        <div id="classroom-guardian-list" class="space-y-3"></div>
+                    </section>
                 </div>`;
             document.body.appendChild(modal);
 
@@ -201,11 +252,14 @@
                 if (event.key === 'Escape' && modal && !modal.classList.contains('hidden')) modal.classList.add('hidden');
             });
             byId('classroom-attendance-date').value = today();
-            byId('classroom-attendance-student').addEventListener('change', loadAttendance);
+            byId('classroom-attendance-student').addEventListener('change', loadSelectedStudent);
             byId('classroom-save-attendance').addEventListener('click', saveAttendance);
             byId('classroom-announcement-sponsor').addEventListener('change', loadAnnouncements);
             byId('classroom-create-announcement').addEventListener('click', createAnnouncement);
             byId('classroom-announcement-list').addEventListener('click', deleteAnnouncement);
+            byId('classroom-guardian-save').addEventListener('click', saveGuardian);
+            byId('classroom-guardian-cancel').addEventListener('click', resetGuardianForm);
+            byId('classroom-guardian-list').addEventListener('click', handleGuardianAction);
             return modal;
         }
 
@@ -236,6 +290,117 @@
                 state.attendance = data.attendance || [];
                 renderAttendance(data.summary);
                 setMessage('');
+            } catch (error) {
+                setMessage(error.message, 'error');
+            }
+        }
+
+        function notificationSummary(result) {
+            if (!result || !result.triggered) return '';
+            return ` Email notifications: ${result.sent} sent${result.failed ? `, ${result.failed} failed` : ''}.`;
+        }
+
+        function resetGuardianForm() {
+            state.editingGuardianId = null;
+            byId('classroom-guardian-name').value = '';
+            byId('classroom-guardian-email').value = '';
+            byId('classroom-guardian-relationship').value = '';
+            byId('classroom-guardian-save').textContent = 'Add contact';
+            byId('classroom-guardian-cancel').classList.add('hidden');
+        }
+
+        function renderGuardians() {
+            const studentId = byId('classroom-attendance-student').value;
+            const student = state.students.find(item => item._id === studentId);
+            byId('classroom-guardian-student').textContent = student
+                ? `${student.name} (${student._id})`
+                : 'Select a student above';
+            const list = byId('classroom-guardian-list');
+            list.innerHTML = state.guardians.length ? state.guardians.map(contact => `
+                <article class="border border-gray-200 rounded-lg p-3">
+                    <div class="flex flex-wrap justify-between items-start gap-2">
+                        <div>
+                            <h4 class="font-bold text-gray-800">${escapeHtml(contact.name)}</h4>
+                            <p class="text-sm text-gray-600">${escapeHtml(contact.email)}</p>
+                            ${contact.relationship ? `<p class="text-xs text-indigo-600 mt-1">${escapeHtml(contact.relationship)}</p>` : ''}
+                        </div>
+                        <div class="flex gap-2">
+                            <button type="button" data-edit-guardian="${escapeHtml(contact._id)}" class="text-indigo-600 hover:text-indigo-800 text-sm cursor-pointer">Edit</button>
+                            <button type="button" data-delete-guardian="${escapeHtml(contact._id)}" class="text-red-500 hover:text-red-700 text-sm cursor-pointer">Delete</button>
+                        </div>
+                    </div>
+                </article>`).join('') : '<p class="text-sm text-gray-500">No parent/guardian contacts for this student.</p>';
+        }
+
+        async function loadSelectedStudent() {
+            resetGuardianForm();
+            await Promise.all([loadAttendance(), loadGuardians()]);
+        }
+
+        async function loadGuardians() {
+            const requestId = ++state.guardianRequest;
+            const studentId = byId('classroom-attendance-student').value;
+            state.guardians = [];
+            renderGuardians();
+            if (!studentId) return;
+            try {
+                const data = await staffApi(`/api/students/${encodeURIComponent(studentId)}/guardians`);
+                if (requestId !== state.guardianRequest) return;
+                state.guardians = Array.isArray(data.guardians) ? data.guardians : [];
+                renderGuardians();
+            } catch (error) {
+                if (requestId === state.guardianRequest) setMessage(error.message, 'error');
+            }
+        }
+
+        async function saveGuardian() {
+            const studentId = byId('classroom-attendance-student').value;
+            if (!studentId) return setMessage('Select a student first.', 'error');
+            const name = byId('classroom-guardian-name').value.trim();
+            const email = byId('classroom-guardian-email').value.trim();
+            if (!name || !email) return setMessage('Enter a contact name and email.', 'error');
+            const editingId = state.editingGuardianId;
+            try {
+                await staffApi(editingId !== null
+                    ? `/api/guardians/${encodeURIComponent(editingId)}`
+                    : `/api/students/${encodeURIComponent(studentId)}/guardians`, {
+                    method: editingId !== null ? 'PUT' : 'POST',
+                    body: JSON.stringify({
+                        name,
+                        email,
+                        relationship: byId('classroom-guardian-relationship').value.trim()
+                    })
+                });
+                resetGuardianForm();
+                setMessage(editingId !== null ? 'Contact updated.' : 'Contact added. Future events will email this contact.', 'success');
+                await loadGuardians();
+            } catch (error) {
+                setMessage(error.message, 'error');
+            }
+        }
+
+        async function handleGuardianAction(event) {
+            const editButton = event.target.closest('[data-edit-guardian]');
+            if (editButton) {
+                const contact = state.guardians.find(item => String(item._id) === editButton.dataset.editGuardian);
+                if (!contact) return;
+                state.editingGuardianId = contact._id;
+                byId('classroom-guardian-name').value = contact.name || '';
+                byId('classroom-guardian-email').value = contact.email || '';
+                byId('classroom-guardian-relationship').value = contact.relationship || '';
+                byId('classroom-guardian-save').textContent = 'Save changes';
+                byId('classroom-guardian-cancel').classList.remove('hidden');
+                byId('classroom-guardian-name').focus();
+                return;
+            }
+            const deleteButton = event.target.closest('[data-delete-guardian]');
+            if (!deleteButton) return;
+            if (!window.confirm('Delete this parent/guardian contact?')) return;
+            try {
+                await staffApi(`/api/guardians/${encodeURIComponent(deleteButton.dataset.deleteGuardian)}`, { method: 'DELETE' });
+                if (String(state.editingGuardianId) === deleteButton.dataset.deleteGuardian) resetGuardianForm();
+                setMessage('Contact deleted.', 'success');
+                await loadGuardians();
             } catch (error) {
                 setMessage(error.message, 'error');
             }
@@ -309,7 +474,8 @@
                     sponsorSelect.innerHTML = '';
                 }
                 setMessage('');
-                await Promise.all([loadAttendance(), loadAnnouncements()]);
+                renderGuardians();
+                await Promise.all([loadAttendance(), loadAnnouncements(), loadGuardians()]);
             } catch (error) {
                 setMessage(error.message, 'error');
             }
@@ -319,7 +485,7 @@
             const studentId = byId('classroom-attendance-student').value;
             if (!studentId) return setMessage('Select a student first.', 'error');
             try {
-                await staffApi(`/api/attendance/${encodeURIComponent(studentId)}`, {
+                const response = await staffApi(`/api/attendance/${encodeURIComponent(studentId)}`, {
                     method: 'PUT',
                     body: JSON.stringify({
                         date: byId('classroom-attendance-date').value,
@@ -328,8 +494,8 @@
                     })
                 });
                 byId('classroom-attendance-note').value = '';
-                setMessage('Attendance saved.', 'success');
                 await loadAttendance();
+                setMessage(`Attendance saved.${notificationSummary(response.notifications)}`, response.notifications?.failed ? 'error' : 'success');
             } catch (error) {
                 setMessage(error.message, 'error');
             }
@@ -339,7 +505,7 @@
             const sponsorId = state.isSuperAdmin ? byId('classroom-announcement-sponsor').value : state.user?.uid;
             if (!sponsorId) return setMessage('Select an instructor first.', 'error');
             try {
-                await staffApi('/api/announcements', {
+                const response = await staffApi('/api/announcements', {
                     method: 'POST',
                     body: JSON.stringify({
                         sponsorId,
@@ -350,7 +516,7 @@
                 });
                 byId('classroom-announcement-title').value = '';
                 byId('classroom-announcement-body').value = '';
-                setMessage('Announcement published.', 'success');
+                setMessage(`Announcement published.${notificationSummary(response.notifications)}`, response.notifications?.failed ? 'error' : 'success');
                 await loadAnnouncements();
             } catch (error) {
                 setMessage(error.message, 'error');
@@ -382,7 +548,7 @@
             const button = document.createElement('button');
             button.type = 'button';
             button.id = 'classroom-launch-btn';
-            button.innerHTML = '<i class="fa-solid fa-chalkboard-user w-5 text-center"></i> <span class="font-medium">Attendance &amp; Announcements</span>';
+            button.innerHTML = '<i class="fa-solid fa-chalkboard-user w-5 text-center"></i> <span class="font-medium">Classroom &amp; Notifications</span>';
             button.addEventListener('click', openModal);
             if (adminPage) {
                 button.className = 'w-full flex items-center gap-3 px-4 py-3 hover:bg-gray-800 hover:text-white rounded-lg transition-colors text-left';
